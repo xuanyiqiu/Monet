@@ -65,12 +65,14 @@ internal class LensHost(
         y: Int = 0,
         touchable: Boolean = true,
         focusable: Boolean = false,
+        /** Where [x] and [y] are measured from: the top-left corner by default, or a bottom edge for the card. */
+        gravity: Int = Gravity.TOP or Gravity.START,
     ): WindowManager.LayoutParams {
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         if (!focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         return WindowManager.LayoutParams(width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT).apply {
-            gravity = Gravity.TOP or Gravity.START
+            this.gravity = gravity
             this.x = x
             this.y = y
             if (Build.VERSION.SDK_INT >= 30) {
