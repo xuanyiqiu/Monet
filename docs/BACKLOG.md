@@ -66,7 +66,9 @@ Legend: `[ ]` todo · `[~] (branch)` in progress · `[x]` done. Work top-down wi
 - [ ] F-26 UX/UI polish pass over Home, Detail sheet, Notebook, Library, Settings against DESIGN_SYSTEM.
 - [x] A-18 LLM routing latency: no backoff retries on overloaded (503) models, per-model cool-down, fast model first for `fast` depth, earlier hedging, per-call deadline, concurrent line chunks, output caps, per-attempt logs, `scripts/bench_annotate.py`. AC: routing tests; bench before/after.
 - [ ] F-27 i18n: move user-facing strings to `strings.xml` with zh/es/en (CodeRabbit flags every new literal). AC: lint check for hard-coded strings; app switches language.
-- [ ] F-28 Lens: ignore browser/system chrome (URL bar, toolbars) as reading units. AC: unit test on grouping with a toolbar line; emulator check in Chrome.
+- [x] F-28 Lens: ignore browser/system chrome (URL bar, toolbars) as reading units. AC: unit test on grouping with a toolbar line; emulator check in Chrome.
+- [x] F-29 Degraded answers (blank translation when every LLM fails): "Translation unavailable right now" + Try again in Detail, Lens card and Select; never replaces the Home last result; server prewarm at app/Lens start.
+- [x] A-20 Mixed-vendor LLM chain: `openai_compat:<model>` entries in the fallback lists, compat settings (https only), breaker per provider/model. Inactive until a second provider key is configured (docs/DEPLOY.md).
 - [ ] A-19 Explain quality/speed: trim the `full` output (glosses only for non-trivial words), measured with the golden set; needs a `PROMPT_VERSION` bump.
 
 ## Later
