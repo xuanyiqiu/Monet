@@ -9,6 +9,7 @@ import dev.monet.app.core.network.Depth
 import dev.monet.app.core.network.Lang
 import dev.monet.app.core.network.LineAnnotation
 import dev.monet.app.core.network.MonetApi
+import dev.monet.app.core.network.SourceLang
 import dev.monet.app.core.network.MonetJson
 import java.io.File
 import java.security.MessageDigest
@@ -107,7 +108,7 @@ class CachingMonetApi(
         val answers = arrayOfNulls<LineAnnotation>(lines.size)
         val stale = arrayOfNulls<LineAnnotation>(lines.size)
         lines.forEachIndexed { i, line ->
-            val hit = cache.get(normalizeLineText(line.text), target, Depth.FAST) ?: return@forEachIndexed
+            val hit = cache.get(lineCacheText(request.sourceLang, line.text), target, Depth.FAST) ?: return@forEachIndexed
             val answer = hit.annotation.toLine(line.id, line.text)
             if (hit.ageMs <= freshForMs) answers[i] = answer else stale[i] = answer
         }
@@ -127,7 +128,7 @@ class CachingMonetApi(
             val line = lines[i]
             val got = byId[line.id]
             if (got != null && got.translation.isNotEmpty()) {
-                cache.put(normalizeLineText(line.text), got.toAnnotation(target))
+                cache.put(lineCacheText(request.sourceLang, line.text), got.toAnnotation(target))
                 answers[i] = got
             } else {
                 // No translation from the server: an old one is better than a gap.
@@ -137,6 +138,9 @@ class CachingMonetApi(
         return AnnotateLinesResponse(fresh.targetLang, answers.filterNotNull())
     }
 }
+
+/** Cache text for a line: the source language is part of the key, so a forced language never reuses an auto-detected answer. */
+fun lineCacheText(source: SourceLang, text: String): String = "${source.name}|${normalizeLineText(text)}"
 
 /** Whitespace-insensitive form of a line, so OCR spacing jitter shares one cache entry. */
 fun normalizeLineText(text: String): String = text.trim().replace(Regex("\\s+"), " ")

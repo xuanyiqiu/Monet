@@ -17,13 +17,14 @@ import dev.monet.app.core.network.LineInput
 import dev.monet.app.core.network.SourceLang
 import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.feature.detail.underlineStyle
+import dev.monet.app.feature.lens.capture.CaptureHold
 import dev.monet.app.feature.lens.capture.CaptureSize
 import dev.monet.app.feature.lens.capture.DETACH_WHEN_IDLE
 import dev.monet.app.feature.lens.capture.FrameGate
 import dev.monet.app.feature.lens.capture.INK_LIGHT_THEME
-import dev.monet.app.feature.lens.capture.PAPER_LIGHT_THEME
 import dev.monet.app.feature.lens.capture.ReadHistory
 import dev.monet.app.feature.lens.capture.ReadingSession
+import dev.monet.app.feature.lens.capture.RereadTracker
 import dev.monet.app.feature.lens.capture.ReadingUnit
 import dev.monet.app.feature.lens.capture.ScreenCapturer
 import dev.monet.app.feature.lens.capture.ScreenTextRecognizer
@@ -68,6 +69,8 @@ internal class ReadingController(
     private val onNeedCapture: () -> Unit,
 ) {
     private val gate = FrameGate()
+    private val reread = RereadTracker()
+    private var hold: CaptureHold? = null
     private val history = ReadHistory()
     private val store = TranslationStore(host::now)
     private var bandView: View? = null
@@ -105,10 +108,10 @@ internal class ReadingController(
         readJob?.cancel()
         tickJob?.cancel()
         tickJob = null
-        capturer()?.let {
-            it.onFrame = null
-            it.setActive(CAPTURE_KEY, false)
-        }
+        capturer()?.onFrame = null
+        hold?.release()
+        hold = null
+        reread.clear()
         removeWindows()
         ui = null
         hidden = false
@@ -119,7 +122,7 @@ internal class ReadingController(
         val state = ui ?: return
         ui = state.copy(session = if (forward) state.session.next() else state.session.prev())
         cardView?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        if (hidden) setHidden(false)
+        if (hidden && !reread.pending) setHidden(false)
         publish()
         requestTranslations()
     }
@@ -145,7 +148,7 @@ internal class ReadingController(
         if (state.cardAlpha != alpha) ui = state.copy(cardAlpha = alpha)
     }
 
-    private fun readableAlpha() = cardAlpha(requestedAlpha, INK_LIGHT_THEME, PAPER_LIGHT_THEME)
+    private fun readableAlpha() = cardAlpha(requestedAlpha, INK_LIGHT_THEME)
 
     /** The Lens moved or resized one of its own controls; that is not the page changing. */
     fun notifyOwnChange() = gate.ownChange(host.now())
@@ -180,7 +183,7 @@ internal class ReadingController(
             return
         }
         cap.onFrame = ::onFrame
-        cap.setActive(CAPTURE_KEY, true)
+        if (hold == null) hold = cap.acquire()
         readJob?.cancel()
         readJob = host.scope.launch {
             val controlsMoved = prepareCapture()
@@ -198,6 +201,7 @@ internal class ReadingController(
                     // A device that gives no frame after re-attaching: stop detaching for good.
                     if (DETACH_WHEN_IDLE) cap.keepAttached()
                     if (fresh) host.toast("Could not capture the screen.")
+                    reread.done()
                     setHidden(false)
                     releaseCaptureIfIdle()
                     return@launch
@@ -220,6 +224,7 @@ internal class ReadingController(
                     cardAlpha = readableAlpha(),
                     textScale = textScale,
                 )
+                reread.done()
                 ensureBand()
                 ensureCard()
                 setHidden(false)
@@ -230,6 +235,7 @@ internal class ReadingController(
             } catch (e: Exception) {
                 Log.e(TAG, "Reading the screen failed", e)
                 if (fresh) host.toast("Could not read the screen.")
+                reread.done()
                 setHidden(false)
                 releaseCaptureIfIdle()
             }
@@ -267,7 +273,10 @@ internal class ReadingController(
 
     /** Stops mirroring the screen when nothing is reading (the select mode has its own hold). */
     private fun releaseCaptureIfIdle() {
-        if (ui == null) capturer()?.setActive(CAPTURE_KEY, false)
+        if (ui == null) {
+            hold?.release()
+            hold = null
+        }
     }
 
     // ---- Following the page ----------------------------------------------------------------
@@ -282,6 +291,7 @@ internal class ReadingController(
         if (paused || !following || !isReading) return
         // The highlight sits where the text used to be; take it away until the page is still again.
         readJob?.cancel()
+        reread.onMoving()
         setHidden(true)
         armSettleTimer()
     }
@@ -290,11 +300,14 @@ internal class ReadingController(
     private fun armSettleTimer() {
         if (tickJob?.isActive == true) return
         tickJob = host.scope.launch {
-            while (isActive && gate.isMoving) {
+            while (isActive && reread.needsTimer(gate)) {
                 delay(TICK_MS)
-                val event = gate.onTick(host.now())
+                val event = reread.nextEvent(gate, host.now())
                 if (event == FrameGate.Event.NONE) continue
-                if (paused || !following || !isReading) break
+                if (paused || !following || !isReading) {
+                    reread.clear()
+                    break
+                }
                 if (event == FrameGate.Event.RESTLESS) {
                     following = false
                     host.toast("This screen keeps moving, so Monet stopped following it. Tap Read again for an update.")
@@ -343,7 +356,8 @@ internal class ReadingController(
         }
         if (placeCard()) changed = true
         // The highlight and the card are in the next frames; that is not the page changing.
-        if (changed) gate.ownChange(host.now())
+        // While a reread is pending the page is still being followed: do not disturb the gate.
+        if (changed && !reread.pending) gate.ownChange(host.now())
     }
 
     private fun ensureBand() {
@@ -378,7 +392,7 @@ internal class ReadingController(
                         if (h != cardHeightPx) {
                             cardHeightPx = h
                             // Not inside the layout pass that reported it.
-                            view.post { if (cardView === view && placeCard()) gate.ownChange(host.now()) }
+                            view.post { if (cardView === view && placeCard() && !reread.pending) gate.ownChange(host.now()) }
                         }
                     },
                 )
@@ -502,7 +516,6 @@ internal class ReadingController(
 
     private companion object {
         const val TAG = "MonetLens"
-        const val CAPTURE_KEY = "read"
         const val TICK_MS = 100L
         const val CLEAR_FRAME_MS = 200L
         // After re-attaching an idle display the first frame can take a moment.

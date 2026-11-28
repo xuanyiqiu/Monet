@@ -85,4 +85,13 @@ class CachingLinesTest {
             assertTrue(e.isOffline)
         }
     }
+
+    @Test
+    fun `a different source language is a different entry`() = runBlocking {
+        val api = CachingMonetApi(counting, AnnotationCache(tmp.root))
+        api.annotateLines(request("a" to "你好吗"))
+        sent.clear()
+        api.annotateLines(request("b" to "你好吗").copy(sourceLang = dev.monet.app.core.network.SourceLang.ZH))
+        assertEquals(listOf(listOf("b")), sent)
+    }
 }

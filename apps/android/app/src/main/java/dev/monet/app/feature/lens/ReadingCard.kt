@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,6 +21,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.monet.app.feature.detail.UnderlineStyle
 import dev.monet.app.feature.lens.capture.INK_LIGHT_THEME
+import dev.monet.app.feature.lens.capture.CARD_TEXT_COLORS
 import dev.monet.app.feature.lens.capture.PAPER_LIGHT_THEME
 import dev.monet.app.feature.lens.capture.ReadingSession
 import dev.monet.app.feature.lens.capture.ReadingUnit
@@ -57,8 +59,8 @@ class ReadingCardActions(
 /** The card is dark with light text in both system themes, so it reads over any page. */
 internal val CardSurface = Color(INK_LIGHT_THEME)
 internal val CardText = Color(PAPER_LIGHT_THEME)
-private val CardTextMuted = Color(0xFFC9C4BA)
-private val CardAccent = Color(0xFFE88A76)
+private val CardTextMuted = Color(CARD_TEXT_COLORS[1])
+private val CardAccent = Color(CARD_TEXT_COLORS[2])
 
 private fun TextStyle.scaled(scale: Float): TextStyle = copy(
     fontSize = fontSize * scale,
@@ -84,11 +86,13 @@ fun ReadingCard(
     val t = Monet.type
     val session = state.session
     val shape = RoundedCornerShape(Radius.md)
+    // A new step starts at the top of its text, not where the previous one was scrolled to.
+    val scroll = remember(session.index, session.linesPerStep) { ScrollState(0) }
     Column(
         modifier
             .fillMaxWidth()
             .onSizeChanged { onHeight(it.height) }
-            .shadow(6.dp, shape)
+            .shadow(2.dp, shape)
             .background(CardSurface.copy(alpha = state.cardAlpha), shape)
             .heightIn(max = maxHeight)
             .padding(start = Spacing.x4, end = Spacing.x2, top = Spacing.x3, bottom = Spacing.x1),
@@ -96,7 +100,7 @@ fun ReadingCard(
         Column(
             Modifier
                 .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(end = Spacing.x2),
             verticalArrangement = Arrangement.spacedBy(Spacing.x2),
         ) {

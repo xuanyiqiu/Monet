@@ -25,15 +25,18 @@ private fun blend(foreground: Int, alpha: Float, backdrop: Int): Int {
     return (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
 }
 
-/** Lowest card opacity that still gives [textColor] 4.5:1 over a white page behind the card. */
-fun minCardAlpha(surfaceColor: Int, textColor: Int): Float {
+/** Every text colour drawn on the card: main text, muted label and progress, retry action. */
+val CARD_TEXT_COLORS: List<Int> = listOf(PAPER_LIGHT_THEME, 0xFFDAD5CB.toInt(), 0xFFFFB8A8.toInt())
+
+/** Lowest card opacity at which every colour in [textColors] keeps 4.5:1 over a white page behind the card. */
+fun minCardAlpha(surfaceColor: Int, textColors: List<Int> = CARD_TEXT_COLORS): Float {
     var alpha = 0.5f
-    while (alpha < 1f && contrastRatio(blend(surfaceColor, alpha, WORST_BACKDROP), textColor) < MIN_CARD_TEXT_CONTRAST) {
+    while (alpha < 1f && textColors.any { contrastRatio(blend(surfaceColor, alpha, WORST_BACKDROP), it) < MIN_CARD_TEXT_CONTRAST }) {
         alpha += ALPHA_STEP
     }
     return min(alpha, 1f)
 }
 
-/** The card's background opacity: what the user asked for, never so low that the text stops being readable. */
-fun cardAlpha(requested: Float, surfaceColor: Int, textColor: Int): Float =
-    max(requested, minCardAlpha(surfaceColor, textColor)).coerceAtMost(1f)
+/** The card's background opacity: what the user asked for, never so low that any of its text stops being readable. */
+fun cardAlpha(requested: Float, surfaceColor: Int, textColors: List<Int> = CARD_TEXT_COLORS): Float =
+    max(requested, minCardAlpha(surfaceColor, textColors)).coerceAtMost(1f)

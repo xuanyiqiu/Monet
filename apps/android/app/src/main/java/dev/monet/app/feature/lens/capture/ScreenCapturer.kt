@@ -32,7 +32,7 @@ internal const val DETACH_WHEN_IDLE = true
  *
  * The display is mirrored at [size] (about 720 px wide), not at the real screen size; callers get
  * frames of that size and map boxes back with [CaptureSize.toScreen]. While nobody holds the capture
- * ([setActive]) the display's surface is detached, so the system stops producing frames.
+ * ([acquire]) the display's surface is detached, so the system stops producing frames.
  *
  * @param onStopped called on the main thread when Android ends the projection (the user stopped
  *   sharing from the status bar, or the device was locked). The capturer is useless after that.
@@ -63,7 +63,7 @@ class ScreenCapturer(
     @Volatile var size: CaptureSize
         private set
 
-    private val holders = HashSet<String>()
+    private val holds = CaptureHolds()
     private var attached = true
     private var detachAllowed = DETACH_WHEN_IDLE
 
@@ -98,13 +98,17 @@ class ScreenCapturer(
     }
 
     /**
-     * A read or selection ([key]) needs frames, or no longer does. Mirroring runs while anyone
-     * holds the capture; the first frame after attaching is fresh, so [grabFrame] returns null until it arrives.
+     * A read or selection needs frames until the returned hold is released. Mirroring runs while
+     * anyone holds the capture; the first frame after attaching is fresh, so [grabFrame] returns null
+     * until it arrives.
      */
-    fun setActive(key: String, active: Boolean) {
-        synchronized(lock) {
-            if (active) holders.add(key) else holders.remove(key)
-            syncAttachment()
+    fun acquire(): CaptureHold {
+        val id = synchronized(lock) { holds.acquire().also { syncAttachment() } }
+        return CaptureHold {
+            synchronized(lock) {
+                holds.release(id)
+                syncAttachment()
+            }
         }
     }
 
@@ -121,7 +125,7 @@ class ScreenCapturer(
 
     private fun syncAttachment() {
         if (released) return
-        val want = !detachAllowed || holders.isNotEmpty()
+        val want = !detachAllowed || holds.isHeld
         if (want == attached) return
         attached = want
         if (want) {
