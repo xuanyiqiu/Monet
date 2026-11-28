@@ -37,6 +37,10 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.asString
+import dev.monet.app.core.ui.uiText
 
 /** Email + password sign-in. Stays on screen until the session flow reports SignedIn. */
 @Composable
@@ -68,10 +72,10 @@ fun LoginScreen(
         verticalArrangement = Arrangement.Center,
     ) {
         Spacer(Modifier.height(Spacing.x6))
-        Text("Sign in to Monet", style = Monet.type.display, color = c.ink)
+        Text(stringResource(R.string.login_title), style = Monet.type.display, color = c.ink)
         Spacer(Modifier.height(Spacing.x2))
         Text(
-            "Your account keeps your notebook and documents with you. You only sign in once on this device.",
+            stringResource(R.string.login_body),
             style = Monet.type.body,
             color = c.inkMuted,
         )
@@ -79,7 +83,7 @@ fun LoginScreen(
         OutlinedTextField(
             value = state.email,
             onValueChange = onEmail,
-            label = { Text("Email") },
+            label = { Text(stringResource(R.string.login_email)) },
             singleLine = true,
             enabled = !state.busy,
             shape = RoundedCornerShape(Radius.sm),
@@ -91,7 +95,7 @@ fun LoginScreen(
         OutlinedTextField(
             value = state.password,
             onValueChange = onPassword,
-            label = { Text("Password") },
+            label = { Text(stringResource(R.string.login_password)) },
             singleLine = true,
             enabled = !state.busy,
             visualTransformation = PasswordVisualTransformation(),
@@ -106,11 +110,13 @@ fun LoginScreen(
         )
         if (state.error != null) {
             Spacer(Modifier.height(Spacing.x3))
+            val errorText = state.error.asString()
+            val errorLabel = stringResource(R.string.login_error_label, errorText)
             Text(
-                state.error,
+                errorText,
                 style = Monet.type.body,
                 color = c.danger,
-                modifier = Modifier.semantics { contentDescription = "Error: ${state.error}" },
+                modifier = Modifier.semantics { contentDescription = errorLabel },
             )
         }
         Spacer(Modifier.height(Spacing.x6))
@@ -122,15 +128,16 @@ fun LoginScreen(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             if (state.busy) {
+                val signingIn = stringResource(R.string.login_signing_in)
                 CircularProgressIndicator(
                     color = c.paper,
                     strokeWidth = 2.dp,
                     modifier = Modifier
                         .height(20.dp)
-                        .semantics { contentDescription = "Signing in" },
+                        .semantics { contentDescription = signingIn },
                 )
             } else {
-                Text("Sign in", style = Monet.type.label)
+                Text(stringResource(R.string.login_submit), style = Monet.type.label)
             }
         }
         Spacer(Modifier.height(Spacing.x6))
@@ -146,5 +153,5 @@ private fun LoginLight() = MonetTheme(darkTheme = false) {
 @Preview(showBackground = true, widthDp = 360, heightDp = 720)
 @Composable
 private fun LoginDarkError() = MonetTheme(darkTheme = true) {
-    LoginScreen(LoginUiState(email = "you@example.com", password = "x", error = "Wrong email or password."), {}, {}, {})
+    LoginScreen(LoginUiState(email = "you@example.com", password = "x", error = uiText(R.string.login_error_credentials)), {}, {}, {})
 }

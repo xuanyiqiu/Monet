@@ -69,6 +69,9 @@ import dev.monet.app.feature.library.statusLabel
 import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.asString
 
 class ReaderActions(
     val onBack: () -> Unit,
@@ -121,18 +124,18 @@ fun ReaderScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = actions.onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.ink)
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
                 }
-                Text(doc?.title ?: "Document", style = t.title, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(doc?.title ?: stringResource(R.string.reader_document), style = t.title, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             HorizontalDivider(color = c.hairline)
             when {
-                doc == null && state.error != null -> Notice(state.error)
-                doc == null -> Notice("Loading…")
-                doc.status == DocumentStatus.FAILED -> Notice(statusLabel(doc))
-                doc.status != DocumentStatus.READY -> Notice(statusLabel(doc))
-                state.error != null -> Notice(state.error)
-                doc.kind == DocumentKind.PDF && !state.pdfReady -> Notice("Opening…")
+                doc == null && state.error != null -> Notice(state.error.asString())
+                doc == null -> Notice(stringResource(R.string.common_loading))
+                doc.status == DocumentStatus.FAILED -> Notice(statusLabel(doc).asString())
+                doc.status != DocumentStatus.READY -> Notice(statusLabel(doc).asString())
+                state.error != null -> Notice(state.error.asString())
+                doc.kind == DocumentKind.PDF && !state.pdfReady -> Notice(stringResource(R.string.reader_opening))
                 doc.kind == DocumentKind.PDF -> PdfPageList(doc, state, bitmapFor, actions)
                 else -> ReflowPages(doc, state, actions)
             }
@@ -208,13 +211,14 @@ private fun PdfPageItem(
     LaunchedEffect(index, widthPx) { bitmap = bitmapFor(index, widthPx) }
     val page = (load as? PageLoad.Ready)?.page
     val heightPx = bitmap?.height ?: fitHeight(page?.width, page?.height, widthPx)
+    val pageLabel = stringResource(R.string.reader_page_label, index + 1)
 
     Box(
         Modifier
             .fillMaxWidth()
             .height(with(density) { heightPx.toDp() })
             .background(c.surface)
-            .semantics { contentDescription = "Page ${index + 1}" }
+            .semantics { contentDescription = pageLabel }
             .pointerInput(page) {
                 detectTapGestures(
                     onLongPress = { p ->
@@ -242,8 +246,8 @@ private fun PdfPageItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(load.message, style = Monet.type.label, color = c.inkMuted, modifier = Modifier.weight(1f))
-                TextButton(onClick = { actions.onRetryPage(index) }) { Text("Try again", style = Monet.type.label, color = c.seal) }
+                Text(load.message.asString(), style = Monet.type.label, color = c.inkMuted, modifier = Modifier.weight(1f))
+                TextButton(onClick = { actions.onRetryPage(index) }) { Text(stringResource(R.string.common_try_again), style = Monet.type.label, color = c.seal) }
             }
         }
     }
@@ -283,7 +287,7 @@ private fun ReflowPage(index: Int, load: PageLoad?, selected: DocumentLine?, act
                                 .fillMaxWidth()
                                 .background(if (isSelected) c.sealSoft else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(Radius.xs))
                                 .combinedClickable(
-                                    onLongClickLabel = "Explain this line",
+                                    onLongClickLabel = stringResource(R.string.reader_explain_line),
                                     onLongClick = { actions.onExplain(line.text) },
                                     onClick = { actions.onSelect(index, if (isSelected) null else line) },
                                 )
@@ -299,10 +303,10 @@ private fun ReflowPage(index: Int, load: PageLoad?, selected: DocumentLine?, act
             }
         }
         is PageLoad.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(load.message, style = t.body, color = c.inkMuted, modifier = Modifier.weight(1f))
-            TextButton(onClick = { actions.onRetryPage(index) }) { Text("Try again", style = t.label, color = c.seal) }
+            Text(load.message.asString(), style = t.body, color = c.inkMuted, modifier = Modifier.weight(1f))
+            TextButton(onClick = { actions.onRetryPage(index) }) { Text(stringResource(R.string.common_try_again), style = t.label, color = c.seal) }
         }
-        else -> Text("Translating…", style = t.label, color = c.inkFaint)
+        else -> Text(stringResource(R.string.common_translating), style = t.label, color = c.inkFaint)
     }
 }
 
@@ -325,13 +329,13 @@ private fun LineCard(line: DocumentLine, onDetails: () -> Unit, onClose: () -> U
             Text(line.text, style = t.body, color = c.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
             val translation = line.annotation.translation
             Text(
-                translation.ifEmpty { "Translation unavailable right now." },
+                translation.ifEmpty { stringResource(R.string.reader_translation_unavailable) },
                 style = if (translation.isEmpty()) t.body else t.reading,
                 color = c.ink,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.x2)) {
-                TextButton(onClick = onDetails) { Text("Details", style = t.label, color = c.seal) }
-                TextButton(onClick = onClose) { Text("Close", style = t.label, color = c.inkMuted) }
+                TextButton(onClick = onDetails) { Text(stringResource(R.string.common_details), style = t.label, color = c.seal) }
+                TextButton(onClick = onClose) { Text(stringResource(R.string.common_close), style = t.label, color = c.inkMuted) }
             }
         }
     }

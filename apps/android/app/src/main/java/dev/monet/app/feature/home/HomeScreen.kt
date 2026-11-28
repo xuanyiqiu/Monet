@@ -46,6 +46,8 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
 
 @Composable
 fun HomeScreen(
@@ -81,11 +83,11 @@ fun HomeScreen(
         ) {
             Text("Monet", style = t.display, color = c.ink)
             IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = c.inkMuted)
+                Icon(Icons.Outlined.Settings, contentDescription = stringResource(R.string.settings_title), tint = c.inkMuted)
             }
         }
         Text(
-            "Paste or type text, or share it from any app.",
+            stringResource(R.string.home_intro),
             style = t.body,
             color = c.inkMuted,
         )
@@ -94,7 +96,7 @@ fun HomeScreen(
             onValueChange = { field = it.take(MAX_TEXT_LENGTH) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
             textStyle = t.reading.copy(color = c.ink),
-            placeholder = { Text("Text to explain", style = t.reading, color = c.inkFaint) },
+            placeholder = { Text(stringResource(R.string.home_input_hint), style = t.reading, color = c.inkFaint) },
             shape = RoundedCornerShape(Radius.sm),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = c.surfaceSunken,
@@ -120,36 +122,35 @@ fun HomeScreen(
             ),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Explain", style = t.label)
+            Text(stringResource(R.string.home_explain), style = t.label)
         }
         lastResult?.let { LastResultCard(it, onOpenLastResult) }
         HorizontalDivider(color = c.hairline, modifier = Modifier.padding(vertical = Spacing.x2))
-        Text("DOCUMENTS", style = t.label, color = c.inkMuted)
-        Text("Read PDFs, Word files and text files with translations.", style = t.body, color = c.inkMuted)
+        Text(stringResource(R.string.home_section_documents), style = t.label, color = c.inkMuted)
+        Text(stringResource(R.string.home_documents_body), style = t.body, color = c.inkMuted)
         OutlinedButton(
             onClick = onOpenLibrary,
             shape = RoundedCornerShape(Radius.sm),
             border = BorderStroke(1.dp, c.seal),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Open library", style = t.label, color = c.seal)
+            Text(stringResource(R.string.home_open_library), style = t.label, color = c.seal)
         }
         HorizontalDivider(color = c.hairline, modifier = Modifier.padding(vertical = Spacing.x2))
-        Text("NOTEBOOK", style = t.label, color = c.inkMuted)
-        Text("Lines you saved, with a short daily review.", style = t.body, color = c.inkMuted)
+        Text(stringResource(R.string.home_section_notebook), style = t.label, color = c.inkMuted)
+        Text(stringResource(R.string.home_notebook_body), style = t.body, color = c.inkMuted)
         OutlinedButton(
             onClick = onOpenNotebook,
             shape = RoundedCornerShape(Radius.sm),
             border = BorderStroke(1.dp, c.seal),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Open notebook", style = t.label, color = c.seal)
+            Text(stringResource(R.string.home_open_notebook), style = t.label, color = c.seal)
         }
         HorizontalDivider(color = c.hairline, modifier = Modifier.padding(vertical = Spacing.x2))
-        Text("LENS", style = t.label, color = c.inkMuted)
+        Text(stringResource(R.string.home_section_lens), style = t.label, color = c.inkMuted)
         Text(
-            if (lensRunning) "The bubble is on. Tap it over any app to choose a mode."
-            else "Read what is on screen in any app, with a floating bubble.",
+            stringResource(if (lensRunning) R.string.home_lens_on_body else R.string.home_lens_off_body),
             style = t.body,
             color = c.inkMuted,
         )
@@ -160,7 +161,7 @@ fun HomeScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                if (lensRunning) "Turn lens off" else "Turn lens on",
+                stringResource(if (lensRunning) R.string.home_lens_turn_off else R.string.home_lens_turn_on),
                 style = t.label,
                 color = if (lensRunning) c.ink else c.seal,
             )
@@ -174,6 +175,7 @@ private fun LastResultCard(annotation: Annotation, onClick: () -> Unit) {
     val t = Monet.type
     val shape = RoundedCornerShape(Radius.sm)
     val meaning = lastResultMeaning(annotation)
+    val description = stringResource(R.string.home_last_result_label, annotation.text, meaning)
     Column(
         Modifier
             .fillMaxWidth()
@@ -182,12 +184,12 @@ private fun LastResultCard(annotation: Annotation, onClick: () -> Unit) {
             .border(1.dp, c.hairline, shape)
             .clickable(onClick = onClick)
             .semantics(mergeDescendants = true) {
-                contentDescription = "Last result: ${annotation.text}. $meaning. Tap to open."
+                contentDescription = description
             }
             .padding(Spacing.x4),
         verticalArrangement = Arrangement.spacedBy(Spacing.x2),
     ) {
-        Text("LAST RESULT", style = t.label, color = c.inkMuted)
+        Text(stringResource(R.string.home_section_last_result), style = t.label, color = c.inkMuted)
         Text(annotation.text, style = t.reading, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (meaning.isNotEmpty()) {
             Text(meaning, style = t.body, color = c.inkMuted, maxLines = 4, overflow = TextOverflow.Ellipsis)

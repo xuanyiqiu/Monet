@@ -48,11 +48,15 @@ import dev.monet.app.feature.lens.capture.selRect
 import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.asString
 
 sealed interface CardState {
     data object Loading : CardState
     data class Ready(val annotation: Annotation) : CardState
-    data class Failed(val offline: Boolean, val message: String) : CardState
+    data class Failed(val offline: Boolean, val message: UiText) : CardState
 }
 
 data class SelectionUiState(
@@ -151,12 +155,13 @@ fun SelectOverlay(state: SelectionUiState, actions: SelectActions) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                if (state.result == null) "Drag over text, or tap a block" else "",
+                if (state.result == null) stringResource(R.string.lens_select_hint) else "",
                 style = Monet.type.label,
                 color = Color.White,
             )
-            TextButton(onClick = actions.onClose, modifier = Modifier.semantics { contentDescription = "Close selection" }) {
-                Text("Close", style = Monet.type.label, color = Color.White)
+            val closeDescription = stringResource(R.string.lens_close_selection)
+            TextButton(onClick = actions.onClose, modifier = Modifier.semantics { contentDescription = closeDescription }) {
+                Text(stringResource(R.string.common_close), style = Monet.type.label, color = Color.White)
             }
         }
 
@@ -193,11 +198,11 @@ private fun TranslationCard(source: String, card: CardState, actions: SelectActi
                 overflow = TextOverflow.Ellipsis,
             )
             when (card) {
-                CardState.Loading -> Text("Translating…", style = t.reading, color = c.inkFaint)
+                CardState.Loading -> Text(stringResource(R.string.common_translating), style = t.reading, color = c.inkFaint)
                 is CardState.Ready -> {
                     val a = card.annotation
                     if (a.translation.isEmpty()) {
-                        Text(a.note ?: "Translation unavailable right now.", style = t.body, color = c.ink)
+                        Text(a.note ?: stringResource(R.string.lens_select_unavailable), style = t.body, color = c.ink)
                     } else {
                         Text(
                             a.translation,
@@ -208,7 +213,7 @@ private fun TranslationCard(source: String, card: CardState, actions: SelectActi
                     }
                 }
                 is CardState.Failed -> Text(
-                    if (card.offline) "Can't reach the server." else card.message,
+                    card.message.asString(),
                     style = t.body,
                     color = c.ink,
                 )
@@ -216,9 +221,9 @@ private fun TranslationCard(source: String, card: CardState, actions: SelectActi
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.x2)) {
                 val needsRetry = card is CardState.Failed || (card is CardState.Ready && card.annotation.translation.isEmpty())
                 if (needsRetry) {
-                    TextButton(onClick = actions.onRetry) { Text("Try again", style = t.label, color = c.seal) }
+                    TextButton(onClick = actions.onRetry) { Text(stringResource(R.string.common_try_again), style = t.label, color = c.seal) }
                 }
-                TextButton(onClick = actions.onDetails) { Text("Details", style = t.label, color = c.seal) }
+                TextButton(onClick = actions.onDetails) { Text(stringResource(R.string.common_details), style = t.label, color = c.seal) }
             }
         }
     }

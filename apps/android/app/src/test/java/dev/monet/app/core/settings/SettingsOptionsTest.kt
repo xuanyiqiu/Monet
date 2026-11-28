@@ -4,6 +4,10 @@ import dev.monet.app.feature.lens.capture.LINES_ALL
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.uiPlural
 
 class SettingsOptionsTest {
     @Test
@@ -23,8 +27,8 @@ class SettingsOptionsTest {
 
     @Test
     fun `lines label shows All for the whole screen`() {
-        assertEquals("All", linesLabel(LINES_ALL))
-        assertEquals("5", linesLabel(5))
+        assertEquals(uiText(R.string.settings_lines_all), linesLabel(LINES_ALL))
+        assertEquals(UiText.Raw("5"), linesLabel(5))
     }
 
     @Test

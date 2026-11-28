@@ -26,6 +26,7 @@ import dev.monet.app.core.network.Annotation
 import dev.monet.app.core.network.Lang
 import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.Radius
+import dev.monet.app.R
 
 /** Bottom sheet that explains [text]. State is keyed by text so a new selection restarts loading. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,7 +90,7 @@ internal fun buildDetailActions(
     val lang = ready?.annotation?.sourceLang ?: guessLang(text)
     fun say(what: String, slow: Boolean) {
         if (!speaker.speak(what, lang, slow)) {
-            Toast.makeText(context, "No voice available for this language", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, R.string.detail_no_voice, Toast.LENGTH_SHORT).show()
         }
     }
     return DetailActions(
@@ -123,8 +124,8 @@ private fun shareText(source: String, ready: DetailUiState.Ready?): String {
 
 private fun copy(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText("Monet", text))
-    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+    clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.app_name), text))
+    Toast.makeText(context, R.string.detail_copied, Toast.LENGTH_SHORT).show()
 }
 
 private fun share(context: Context, text: String) {

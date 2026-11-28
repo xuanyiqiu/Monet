@@ -26,6 +26,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.monet.app.R
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.userText
 
 /**
  * Select mode. Freezes the screen, lets the user drag over text (or tap a block) and translates
@@ -71,7 +74,7 @@ internal class SelectController(
                 if (captured == null) {
                     if (DETACH_WHEN_IDLE) cap.keepAttached()
                     setBubbleVisible(true)
-                    host.toast("Could not capture the screen.")
+                    host.toast(R.string.lens_toast_capture_failed)
                     return@launch
                 }
                 val lines = try {
@@ -90,7 +93,7 @@ internal class SelectController(
                 if (lines.isEmpty()) {
                     captured.recycle()
                     setBubbleVisible(true)
-                    host.toast("No text found.")
+                    host.toast(R.string.lens_toast_no_text)
                     return@launch
                 }
                 frame = captured
@@ -139,12 +142,12 @@ internal class SelectController(
                 // `fast` keeps the card quick; the Detail sheet asks for `full`.
                 val annotation = host.container.api.annotate(AnnotateRequest(text = text, targetLang = settings.targetLang, depth = Depth.FAST))
                 if (isDegraded(annotation)) {
-                    CardState.Failed(false, "Translation unavailable right now. The AI service is busy.")
+                    CardState.Failed(false, uiText(R.string.detail_translation_busy))
                 } else {
                     CardState.Ready(annotation)
                 }
             } catch (e: ApiException) {
-                CardState.Failed(e.isOffline, e.problem?.detail ?: e.problem?.title ?: "Something went wrong")
+                CardState.Failed(e.isOffline, e.userText(uiText(R.string.common_went_wrong)))
             }
             state = state?.copy(card = card)
         }

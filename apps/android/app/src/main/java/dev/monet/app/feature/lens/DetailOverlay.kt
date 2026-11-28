@@ -48,6 +48,8 @@ import dev.monet.app.feature.detail.buildDetailActions
 import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
 
 /**
  * The Detail sheet drawn over another app, so tapping a translation does not pull the user out of
@@ -170,8 +172,9 @@ private fun DetailOverlaySheet(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = onDismiss, modifier = Modifier.semantics { contentDescription = "Close details" }) {
-                            Text("Close", style = Monet.type.label, color = c.seal)
+                        val closeDescription = stringResource(R.string.lens_close_details)
+                        TextButton(onClick = onDismiss, modifier = Modifier.semantics { contentDescription = closeDescription }) {
+                            Text(stringResource(R.string.common_close), style = Monet.type.label, color = c.seal)
                         }
                     }
                     DetailContent(state, actions)

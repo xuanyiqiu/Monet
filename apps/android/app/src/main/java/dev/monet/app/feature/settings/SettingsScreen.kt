@@ -58,6 +58,9 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.asString
 
 class SettingsActions(
     val onBack: () -> Unit,
@@ -96,78 +99,78 @@ fun SettingsScreen(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = actions.onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.ink)
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
             }
-            Text("Settings", style = t.title, color = c.ink)
+            Text(stringResource(R.string.settings_title), style = t.title, color = c.ink)
         }
 
-        Group("TRANSLATE INTO") {
+        Group(stringResource(R.string.settings_group_translate_into)) {
             Choices(
                 options = listOf(Lang.ZH to "中文", Lang.ES to "Español", Lang.EN to "English"),
                 selected = settings.targetLang,
                 onSelect = actions.onTargetLang,
             )
         }
-        Group("TEXT LANGUAGE") {
+        Group(stringResource(R.string.settings_group_text_language)) {
             Choices(
                 options = listOf(
-                    SourceLang.AUTO to "Auto",
+                    SourceLang.AUTO to stringResource(R.string.settings_lang_auto),
                     SourceLang.ZH to "中文",
                     SourceLang.ES to "Español",
                     SourceLang.EN to "English",
                 ),
                 selected = settings.sourceLang,
                 onSelect = actions.onSourceLang,
-                description = "Language of the text you read",
+                description = stringResource(R.string.settings_text_language_desc),
             )
         }
-        Group("PINYIN") {
+        Group(stringResource(R.string.settings_group_pinyin)) {
             Choices(
                 options = listOf(
-                    PinyinStyle.TONE_COLORS to "Tone colors",
-                    PinyinStyle.TONE_MARKS to "Tone marks",
-                    PinyinStyle.NUMBERED to "Numbers",
-                    PinyinStyle.OFF to "Off",
+                    PinyinStyle.TONE_COLORS to stringResource(R.string.settings_pinyin_tone_colors),
+                    PinyinStyle.TONE_MARKS to stringResource(R.string.settings_pinyin_tone_marks),
+                    PinyinStyle.NUMBERED to stringResource(R.string.settings_pinyin_numbers),
+                    PinyinStyle.OFF to stringResource(R.string.settings_pinyin_off),
                 ),
                 selected = settings.pinyinStyle,
                 onSelect = actions.onPinyinStyle,
             )
         }
-        Group("LINES PER STEP") {
+        Group(stringResource(R.string.settings_group_lines)) {
             Choices(
-                options = LINES_OPTIONS.map { it to linesLabel(it) },
+                options = LINES_OPTIONS.map { it to linesLabel(it).asString() },
                 selected = settings.linesPerStep,
                 onSelect = actions.onLinesPerStep,
-                description = "Lines per step",
+                description = stringResource(R.string.settings_lines_desc),
             )
         }
-        Group("OVERLAY OPACITY") {
+        Group(stringResource(R.string.settings_group_opacity)) {
             Choices(
                 options = OPACITY_OPTIONS.map { it to "$it%" },
                 selected = settings.overlayOpacity,
                 onSelect = actions.onOverlayOpacity,
-                description = "Overlay opacity when idle",
+                description = stringResource(R.string.settings_opacity_desc),
             )
         }
-        Group("CHIP TEXT SIZE") {
+        Group(stringResource(R.string.settings_group_chip_size)) {
             Choices(
-                options = listOf(ChipSize.SMALL to "Small", ChipSize.NORMAL to "Normal", ChipSize.LARGE to "Large"),
+                options = listOf(ChipSize.SMALL to stringResource(R.string.settings_size_small), ChipSize.NORMAL to stringResource(R.string.settings_size_normal), ChipSize.LARGE to stringResource(R.string.settings_size_large)),
                 selected = settings.chipSize,
                 onSelect = actions.onChipSize,
-                description = "Translation chip text size",
+                description = stringResource(R.string.settings_chip_size_desc),
             )
         }
-        Group("SPEECH SPEED") {
+        Group(stringResource(R.string.settings_group_speech)) {
             Choices(
-                options = listOf(TtsSpeed.SLOW to "Slow", TtsSpeed.NORMAL to "Normal", TtsSpeed.FAST to "Fast"),
+                options = listOf(TtsSpeed.SLOW to stringResource(R.string.settings_speed_slow), TtsSpeed.NORMAL to stringResource(R.string.settings_speed_normal), TtsSpeed.FAST to stringResource(R.string.settings_speed_fast)),
                 selected = settings.ttsSpeed,
                 onSelect = actions.onTtsSpeed,
-                description = "Speech speed",
+                description = stringResource(R.string.settings_speech_desc),
             )
         }
-        Group("THEME") {
+        Group(stringResource(R.string.settings_group_theme)) {
             Choices(
-                options = listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark"),
+                options = listOf(ThemeMode.SYSTEM to stringResource(R.string.settings_theme_system), ThemeMode.LIGHT to stringResource(R.string.settings_theme_light), ThemeMode.DARK to stringResource(R.string.settings_theme_dark)),
                 selected = settings.themeMode,
                 onSelect = actions.onThemeMode,
             )
@@ -175,18 +178,18 @@ fun SettingsScreen(
 
         if (signedIn) {
             HorizontalDivider(color = c.hairline)
-            Group("ACCOUNT") {
+            Group(stringResource(R.string.settings_group_account)) {
                 TextButton(onClick = actions.onSignOut) {
-                    Text("Sign out", style = t.label, color = c.seal)
+                    Text(stringResource(R.string.settings_sign_out), style = t.label, color = c.seal)
                 }
             }
         }
 
         HorizontalDivider(color = c.hairline)
-        Group("DEVELOPER") {
+        Group(stringResource(R.string.settings_group_developer)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()) {
-                Text("Use sample data (offline)", style = t.body, color = c.ink, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.settings_sample_data), style = t.body, color = c.ink, modifier = Modifier.weight(1f))
                 Switch(
                     checked = settings.useFakeApi,
                     onCheckedChange = actions.onUseFakeApi,
@@ -200,17 +203,17 @@ fun SettingsScreen(
                 )
             }
             if (!settings.useFakeApi) {
-                CommitField("Server URL", settings.apiBaseUrl, actions.onApiBaseUrl)
-                CommitField("Access token", settings.authToken, actions.onAuthToken)
+                CommitField(stringResource(R.string.settings_server_url), settings.apiBaseUrl, actions.onApiBaseUrl)
+                CommitField(stringResource(R.string.settings_access_token), settings.authToken, actions.onAuthToken)
             }
             TextButton(onClick = actions.onReplayIntro) {
-                Text("Replay introduction", style = t.label, color = c.seal)
+                Text(stringResource(R.string.settings_replay_intro), style = t.label, color = c.seal)
             }
         }
 
         HorizontalDivider(color = c.hairline)
-        Group("ABOUT") {
-            Text("Monet " + formatVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE), style = t.body, color = c.inkMuted)
+        Group(stringResource(R.string.settings_group_about)) {
+            Text(stringResource(R.string.settings_about_version, formatVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)), style = t.body, color = c.inkMuted)
         }
     }
 }

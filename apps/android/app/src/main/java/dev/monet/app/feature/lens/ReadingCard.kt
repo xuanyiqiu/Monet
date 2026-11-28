@@ -46,6 +46,10 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.asString
+import dev.monet.app.core.ui.uiText
 
 class ReadingCardActions(
     val onPrevious: () -> Unit,
@@ -105,22 +109,24 @@ fun ReadingCard(
             verticalArrangement = Arrangement.spacedBy(Spacing.x2),
         ) {
             if (session.active.isEmpty()) {
-                Text("Nothing more on this screen.", style = t.body.scaled(state.textScale), color = CardTextMuted)
+                Text(stringResource(R.string.lens_card_nothing_more), style = t.body.scaled(state.textScale), color = CardTextMuted)
             }
             session.active.forEach { unit ->
                 CardLine(unit, state.translations[unit.id] ?: ChipText.Loading, state.textScale, actions)
             }
         }
+        val progressLabel = session.label.asString()
+        val progressDescription = stringResource(R.string.lens_card_progress, progressLabel)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                session.label,
+                progressLabel,
                 style = t.label,
                 color = CardTextMuted,
-                modifier = Modifier.weight(1f).semantics { contentDescription = "Progress: ${session.label}" },
+                modifier = Modifier.weight(1f).semantics { contentDescription = progressDescription },
             )
-            CardIcon(Icons.Outlined.KeyboardArrowUp, "Previous lines", enabled = session.hasPrev, onClick = actions.onPrevious)
-            CardIcon(Icons.Outlined.KeyboardArrowDown, "Next lines", enabled = session.hasNext, onClick = actions.onNext)
-            CardIcon(Icons.Outlined.Close, "Stop reading", enabled = true, onClick = actions.onClose)
+            CardIcon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.lens_card_previous), enabled = session.hasPrev, onClick = actions.onPrevious)
+            CardIcon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.lens_card_next), enabled = session.hasNext, onClick = actions.onNext)
+            CardIcon(Icons.Outlined.Close, stringResource(R.string.lens_card_stop), enabled = true, onClick = actions.onClose)
         }
     }
 }
@@ -129,32 +135,32 @@ fun ReadingCard(
 private fun CardLine(unit: ReadingUnit, text: ChipText, scale: Float, actions: ReadingCardActions) {
     val t = Monet.type
     when (text) {
-        ChipText.Loading -> Text("Translating…", style = t.body.scaled(scale), color = CardTextMuted)
+        ChipText.Loading -> Text(stringResource(R.string.common_translating), style = t.body.scaled(scale), color = CardTextMuted)
         is ChipText.Unavailable -> Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text.note ?: "Translation unavailable.",
+                text.note?.asString() ?: stringResource(R.string.lens_card_unavailable),
                 style = t.body.scaled(scale),
                 color = CardText,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = actions.onRetry) { Text("Try again", style = t.label, color = CardAccent) }
+            TextButton(onClick = actions.onRetry) { Text(stringResource(R.string.common_try_again), style = t.label, color = CardAccent) }
         }
-        is ChipText.Text -> Text(
+        is ChipText.Text -> {
+            val description = stringResource(
+                if (text.hint != null) R.string.lens_card_translation_expr else R.string.lens_card_translation,
+                text.value,
+            )
+            Text(
             text.value,
             style = t.reading.scaled(scale),
             color = CardText,
             textDecoration = if (text.hint != null) TextDecoration.Underline else null,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClickLabel = "Open details") { actions.onOpenDetail(unit.text) }
-                .semantics {
-                    contentDescription = if (text.hint != null) {
-                        "Translation, with an expression explained: ${text.value}"
-                    } else {
-                        "Translation: ${text.value}"
-                    }
-                },
-        )
+                .clickable(onClickLabel = stringResource(R.string.lens_card_open_details)) { actions.onOpenDetail(unit.text) }
+                .semantics { contentDescription = description },
+            )
+        }
     }
 }
 
@@ -195,7 +201,7 @@ private fun ReadingCardLightPreview() {
 @Composable
 private fun ReadingCardDarkPreview() {
     MonetTheme(darkTheme = true) {
-        ReadingCard(previewState(ChipText.Unavailable("Can't reach the server.")), previewActions, 240.dp, Modifier.padding(Spacing.x2))
+        ReadingCard(previewState(ChipText.Unavailable(uiText(R.string.common_unreachable))), previewActions, 240.dp, Modifier.padding(Spacing.x2))
     }
 }
 

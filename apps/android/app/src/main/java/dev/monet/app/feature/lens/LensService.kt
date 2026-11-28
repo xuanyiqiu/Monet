@@ -72,7 +72,7 @@ class LensService : Service() {
     override fun onCreate() {
         super.onCreate()
         (application as dev.monet.app.MonetApp).container.prewarmer.prewarm()
-        val channel = NotificationChannel(CHANNEL_ID, "Lens", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(CHANNEL_ID, getString(R.string.lens_channel_name), NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
@@ -181,7 +181,7 @@ class LensService : Service() {
         select.close()
         reading.stop()
         LensState.update { it.copy(captureLost = true) }
-        host.toast("Screen capture ended. Tap the Monet bubble to resume.")
+        host.toast(R.string.lens_toast_capture_ended)
     }
 
     private fun requestCapture(then: (() -> Unit)? = null) {
@@ -332,10 +332,10 @@ class LensService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_lens)
-            .setContentTitle("Monet is ready")
-            .setContentText("Tap the seal bubble to pick a mode.")
+            .setContentTitle(getString(R.string.lens_notification_title))
+            .setContentText(getString(R.string.lens_notification_text))
             .setContentIntent(open)
-            .addAction(0, "Turn off", stop)
+            .addAction(0, getString(R.string.lens_notification_turn_off), stop)
             .setOngoing(true)
             .build()
     }

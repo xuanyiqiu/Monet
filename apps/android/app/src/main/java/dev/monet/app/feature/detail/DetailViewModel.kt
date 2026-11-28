@@ -24,6 +24,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.userText
 
 sealed interface DetailUiState {
     data object Loading : DetailUiState
@@ -33,7 +37,7 @@ sealed interface DetailUiState {
         val translationMissing: Boolean get() = isDegraded(annotation)
     }
 
-    data class Failed(val offline: Boolean, val message: String) : DetailUiState
+    data class Failed(val offline: Boolean, val message: UiText) : DetailUiState
 }
 
 /** Where the "report a bad translation" action stands for the text on screen. */
@@ -41,7 +45,7 @@ sealed interface ReportState {
     data object Idle : ReportState
     data object Sending : ReportState
     data object Sent : ReportState
-    data class Failed(val message: String) : ReportState
+    data class Failed(val message: UiText) : ReportState
 }
 
 /** What the sheet shows besides the explanation itself: notebook membership and the report outcome. */
@@ -104,7 +108,7 @@ class DetailController(
                     api.sendFeedback(FeedbackRequest(text = text, translation = ready.annotation.translation, targetLang = ready.annotation.targetLang))
                     ReportState.Sent
                 } catch (e: ApiException) {
-                    ReportState.Failed(if (e.isOffline) "Can't reach the server." else e.problem?.detail ?: e.problem?.title ?: "Something went wrong")
+                    ReportState.Failed(e.userText(uiText(R.string.common_went_wrong)))
                 }
             }
         }
@@ -125,7 +129,7 @@ class DetailController(
                 onFetched(annotation)
                 DetailUiState.Ready(annotation, s.pinyinStyle)
             } catch (e: ApiException) {
-                DetailUiState.Failed(offline = e.isOffline, message = e.problem?.detail ?: e.problem?.title ?: "Something went wrong")
+                DetailUiState.Failed(offline = e.isOffline, message = e.userText(uiText(R.string.common_went_wrong)))
             }
         }
     }

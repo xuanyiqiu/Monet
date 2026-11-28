@@ -9,22 +9,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
 
 data class LoginUiState(
     val email: String = "",
     val password: String = "",
     val busy: Boolean = false,
-    val error: String? = null,
+    val error: UiText? = null,
 ) {
     val canSubmit: Boolean get() = email.isNotBlank() && password.isNotEmpty() && !busy
 }
 
 /** User-facing text for a failed sign-in. Never echoes the server's raw message. */
-internal fun loginMessage(e: AuthException): String = when (e.kind) {
-    AuthException.Kind.INVALID_CREDENTIALS -> "Wrong email or password."
-    AuthException.Kind.NETWORK -> "Can't reach Monet. Check your connection and try again."
-    AuthException.Kind.SESSION_EXPIRED -> "Your session ended. Please sign in again."
-    AuthException.Kind.OTHER -> "Couldn't sign in. Please try again."
+internal fun loginMessage(e: AuthException): UiText = when (e.kind) {
+    AuthException.Kind.INVALID_CREDENTIALS -> uiText(R.string.login_error_credentials)
+    AuthException.Kind.NETWORK -> uiText(R.string.login_error_network)
+    AuthException.Kind.SESSION_EXPIRED -> uiText(R.string.login_error_session)
+    AuthException.Kind.OTHER -> uiText(R.string.login_error_other)
 }
 
 class LoginViewModel(private val auth: AuthRepository) : ViewModel() {

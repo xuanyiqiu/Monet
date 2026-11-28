@@ -27,6 +27,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.uiPlural
 
 class DetailControllerTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -133,7 +137,7 @@ class DetailControllerTest {
         feedbackError = ApiException(null)
         controller.report()
         val failed = controller.extras.await { it.report is ReportState.Failed }.report as ReportState.Failed
-        assertEquals("Can't reach the server.", failed.message)
+        assertEquals(uiText(R.string.common_unreachable), failed.message)
 
         feedbackError = null
         controller.report()
@@ -148,7 +152,7 @@ class DetailControllerTest {
         feedbackError = ApiException(Problem(title = "Too many", status = 429, detail = "Slow down"))
         controller.report()
         val failed = controller.extras.await { it.report is ReportState.Failed }.report as ReportState.Failed
-        assertEquals("Slow down", failed.message)
+        assertEquals(UiText.Raw("Slow down"), failed.message)
     }
 
     @Test

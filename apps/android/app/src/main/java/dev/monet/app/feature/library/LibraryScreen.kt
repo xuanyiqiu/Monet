@@ -58,6 +58,9 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.asString
 
 class LibraryActions(
     val onBack: () -> Unit,
@@ -88,7 +91,7 @@ fun LibraryRoute(onBack: () -> Unit, onOpen: (String) -> Unit) {
     LaunchedEffect(viewModel) { viewModel.poll() }
     LaunchedEffect(state.message) {
         state.message?.let {
-            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            Toast.makeText(context, it.resolve(context), Toast.LENGTH_LONG).show()
             viewModel.messageShown()
         }
     }
@@ -125,14 +128,14 @@ fun LibraryScreen(state: LibraryUiState, actions: LibraryActions, modifier: Modi
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = actions.onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.ink)
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
                 }
-                Text("Documents", style = t.title, color = c.ink)
+                Text(stringResource(R.string.library_title), style = t.title, color = c.ink)
             }
             TextButton(onClick = actions.onAdd, enabled = !state.uploading) {
                 Icon(Icons.Outlined.Add, contentDescription = null, tint = if (state.uploading) c.inkFaint else c.seal)
                 Text(
-                    if (state.uploading) "Uploading…" else "Add",
+                    stringResource(if (state.uploading) R.string.library_uploading else R.string.library_add),
                     style = t.label,
                     color = if (state.uploading) c.inkFaint else c.seal,
                     modifier = Modifier.padding(start = Spacing.x1),
@@ -146,12 +149,12 @@ fun LibraryScreen(state: LibraryUiState, actions: LibraryActions, modifier: Modi
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(it, style = t.body, color = c.danger, modifier = Modifier.weight(1f))
+                Text(it.asString(), style = t.body, color = c.danger, modifier = Modifier.weight(1f))
             }
         }
 
         when {
-            !state.loaded -> Text("Loading…", style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
+            !state.loaded -> Text(stringResource(R.string.common_loading), style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
             state.items.isEmpty() -> EmptyState(actions.onAdd)
             else -> LazyColumn(Modifier.fillMaxSize()) {
                 items(state.items, key = { it.id }) { doc ->
@@ -167,8 +170,8 @@ fun LibraryScreen(state: LibraryUiState, actions: LibraryActions, modifier: Modi
 private fun EmptyState(onAdd: () -> Unit) {
     val c = Monet.colors
     Column(Modifier.fillMaxWidth().padding(top = Spacing.x8), verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
-        Text("No documents yet.", style = Monet.type.body, color = c.inkMuted)
-        TextButton(onClick = onAdd) { Text("Add a document", style = Monet.type.label, color = c.seal) }
+        Text(stringResource(R.string.library_empty), style = Monet.type.body, color = c.inkMuted)
+        TextButton(onClick = onAdd) { Text(stringResource(R.string.library_add_document), style = Monet.type.label, color = c.seal) }
     }
 }
 
@@ -178,13 +181,15 @@ private fun DocumentRow(doc: Document, actions: LibraryActions) {
     val t = Monet.type
     var menuOpen by remember { mutableStateOf(false) }
     val openable = doc.status == DocumentStatus.READY
-    val status = statusLabel(doc)
+    val status = statusLabel(doc).asString()
+    val rowLabel = stringResource(R.string.library_row_label, doc.title, status)
+    val retryLabel = stringResource(R.string.library_retry_doc, doc.title)
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clickable(enabled = openable) { actions.onOpen(doc) }
-            .semantics(mergeDescendants = true) { contentDescription = "${doc.title}, $status" }
+            .semantics(mergeDescendants = true) { contentDescription = rowLabel }
             .padding(vertical = Spacing.x3),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.x3),
@@ -209,13 +214,13 @@ private fun DocumentRow(doc: Document, actions: LibraryActions) {
         }
         Box {
             IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Outlined.MoreVert, contentDescription = "More options for ${doc.title}", tint = c.inkMuted)
+                Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.library_more_options, doc.title), tint = c.inkMuted)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = c.surface) {
                 if (canRetry(doc)) {
                     DropdownMenuItem(
-                        text = { Text("Retry", style = t.body, color = c.ink) },
-                        modifier = Modifier.semantics { contentDescription = "Retry ${doc.title}" },
+                        text = { Text(stringResource(R.string.library_retry), style = t.body, color = c.ink) },
+                        modifier = Modifier.semantics { contentDescription = retryLabel },
                         onClick = {
                             menuOpen = false
                             actions.onRetry(doc)
@@ -223,7 +228,7 @@ private fun DocumentRow(doc: Document, actions: LibraryActions) {
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("Delete", style = t.body, color = c.danger) },
+                    text = { Text(stringResource(R.string.common_delete), style = t.body, color = c.danger) },
                     onClick = {
                         menuOpen = false
                         actions.onDelete(doc)

@@ -17,15 +17,19 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.userText
 
 data class LibraryUiState(
     val items: List<Document> = emptyList(),
     val loaded: Boolean = false,
     /** Set when the last refresh failed; the previous items stay visible. */
-    val error: String? = null,
+    val error: UiText? = null,
     val uploading: Boolean = false,
     /** One-shot notice (rejected file, failed delete); consume with [LibraryViewModel.messageShown]. */
-    val message: String? = null,
+    val message: UiText? = null,
 )
 
 class LibraryViewModel(
@@ -50,7 +54,7 @@ class LibraryViewModel(
             val items = api.listDocuments().items
             _state.update { it.copy(items = items, loaded = true, error = null) }
         } catch (e: ApiException) {
-            _state.update { it.copy(loaded = true, error = if (e.isOffline) "Can't reach the server." else e.problem?.title) }
+            _state.update { it.copy(loaded = true, error = e.userText(uiText(R.string.common_went_wrong), useDetail = false)) }
         }
     }
 
@@ -85,12 +89,12 @@ class LibraryViewModel(
                 api.deleteDocument(id)
             } catch (e: ApiException) {
                 _state.update { it.copy(items = before) }
-                notify("Could not delete the document.")
+                notify(uiText(R.string.library_delete_failed))
             }
         }
     }
 
     fun messageShown() = _state.update { it.copy(message = null) }
 
-    private fun notify(text: String) = _state.update { it.copy(message = text) }
+    private fun notify(text: UiText) = _state.update { it.copy(message = text) }
 }

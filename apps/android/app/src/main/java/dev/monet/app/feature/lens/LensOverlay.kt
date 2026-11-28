@@ -50,6 +50,9 @@ import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
 import kotlinx.coroutines.delay
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.asString
 
 class LensOverlayActions(
     val onToggle: () -> Unit,
@@ -100,6 +103,9 @@ fun LensOverlay(state: LensUiState, expanded: Boolean, rightSide: Boolean, actio
 @Composable
 private fun Bubble(actions: LensOverlayActions, onTouch: () -> Unit) {
     val c = Monet.colors
+    val bubbleDescription = stringResource(R.string.lens_bubble_desc)
+    val openLabel = stringResource(R.string.lens_bubble_open)
+    val offLabel = stringResource(R.string.lens_bubble_off)
     Box(
         Modifier
             .size(BubbleSize)
@@ -107,9 +113,9 @@ private fun Bubble(actions: LensOverlayActions, onTouch: () -> Unit) {
             .background(c.surface)
             .border(1.dp, c.hairline, CircleShape)
             .semantics(mergeDescendants = true) {
-                contentDescription = "Monet lens"
-                onClick("Open lens options") { actions.onToggle(); true }
-                onLongClick("Turn lens off") { actions.onTurnOff(); true }
+                contentDescription = bubbleDescription
+                onClick(openLabel) { actions.onToggle(); true }
+                onLongClick(offLabel) { actions.onTurnOff(); true }
             }
             .pointerInput(Unit) {
                 detectTapGestures(
@@ -160,22 +166,22 @@ private fun ModePill(state: LensUiState, actions: LensOverlayActions) {
         verticalArrangement = Arrangement.spacedBy(Spacing.x1),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.x1)) {
-            Segment("Auto", state.mode == LensMode.AUTO, Modifier.weight(1f)) { actions.onMode(LensMode.AUTO) }
-            Segment("Select", state.mode == LensMode.SELECT, Modifier.weight(1f)) { actions.onMode(LensMode.SELECT) }
-            Segment("Off", false, Modifier.weight(1f)) { actions.onMode(LensMode.OFF) }
+            Segment(stringResource(R.string.lens_mode_auto), state.mode == LensMode.AUTO, Modifier.weight(1f)) { actions.onMode(LensMode.AUTO) }
+            Segment(stringResource(R.string.lens_mode_select), state.mode == LensMode.SELECT, Modifier.weight(1f)) { actions.onMode(LensMode.SELECT) }
+            Segment(stringResource(R.string.lens_mode_off), false, Modifier.weight(1f)) { actions.onMode(LensMode.OFF) }
         }
         if (state.captureLost) {
             Text(
-                "Screen capture ended.",
+                stringResource(R.string.lens_capture_ended),
                 style = Monet.type.label,
                 color = c.inkMuted,
                 modifier = Modifier.padding(horizontal = Spacing.x2, vertical = Spacing.x1),
             )
-            Segment("Resume capture", false, Modifier.fillMaxWidth()) { actions.onResumeCapture() }
+            Segment(stringResource(R.string.lens_resume_capture), false, Modifier.fillMaxWidth()) { actions.onResumeCapture() }
         } else if (state.mode == LensMode.SELECT) {
-            Segment("Select on screen", false, Modifier.fillMaxWidth()) { actions.onSelect() }
+            Segment(stringResource(R.string.lens_select_on_screen), false, Modifier.fillMaxWidth()) { actions.onSelect() }
         } else if (state.reading == null) {
-            Segment("Start reading", false, Modifier.fillMaxWidth()) { actions.onRead() }
+            Segment(stringResource(R.string.lens_start_reading), false, Modifier.fillMaxWidth()) { actions.onRead() }
         } else {
             val reading = state.reading
             Row(
@@ -183,19 +189,19 @@ private fun ModePill(state: LensUiState, actions: LensOverlayActions) {
                 horizontalArrangement = Arrangement.spacedBy(Spacing.x1),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Segment("Back", false, Modifier.weight(1f), enabled = reading.hasPrev) { actions.onPrev() }
+                Segment(stringResource(R.string.lens_prev), false, Modifier.weight(1f), enabled = reading.hasPrev) { actions.onPrev() }
                 Text(
-                    reading.label,
+                    reading.label.asString(),
                     style = Monet.type.label,
                     color = c.inkMuted,
                     modifier = Modifier.weight(1.2f).padding(horizontal = Spacing.x1),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
-                Segment("Next", false, Modifier.weight(1f), enabled = reading.hasNext) { actions.onNext() }
+                Segment(stringResource(R.string.lens_next), false, Modifier.weight(1f), enabled = reading.hasNext) { actions.onNext() }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.x1)) {
-                Segment("Read again", false, Modifier.weight(1f)) { actions.onRead() }
-                Segment("Stop", false, Modifier.weight(1f)) { actions.onStopReading() }
+                Segment(stringResource(R.string.lens_read_again), false, Modifier.weight(1f)) { actions.onRead() }
+                Segment(stringResource(R.string.lens_stop), false, Modifier.weight(1f)) { actions.onStopReading() }
             }
         }
         Row(
@@ -203,13 +209,13 @@ private fun ModePill(state: LensUiState, actions: LensOverlayActions) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Lines per step", style = Monet.type.label, color = c.inkMuted)
+            Text(stringResource(R.string.lens_lines_per_step), style = Monet.type.label, color = c.inkMuted)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StepButton("–", "Fewer lines", state.linesPerStep > MIN_LINES_PER_STEP) {
+                StepButton("–", stringResource(R.string.lens_fewer_lines), state.linesPerStep > MIN_LINES_PER_STEP) {
                     actions.onLines(stepLines(state.linesPerStep, -1))
                 }
-                Text(linesLabel(state.linesPerStep), style = Monet.type.title, color = c.ink)
-                StepButton("+", "More lines", state.linesPerStep < MAX_LINES_PER_STEP) {
+                Text(linesLabel(state.linesPerStep).asString(), style = Monet.type.title, color = c.ink)
+                StepButton("+", stringResource(R.string.lens_more_lines), state.linesPerStep < MAX_LINES_PER_STEP) {
                     actions.onLines(stepLines(state.linesPerStep, +1))
                 }
             }

@@ -54,6 +54,10 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.asString
 
 class NotebookActions(
     val onBack: () -> Unit,
@@ -98,11 +102,17 @@ fun NotebookScreen(state: NotebookUiState, now: Long, actions: NotebookActions, 
             .systemBarsPadding()
             .padding(horizontal = Spacing.gutter),
     ) {
+        val reviewDesc = if (state.dueToday > 0) {
+            pluralStringResource(R.plurals.notebook_review_due_desc, state.dueToday, state.dueToday)
+        } else {
+            stringResource(R.string.notebook_nothing_due_desc)
+        }
+        val searchDesc = stringResource(R.string.notebook_search_desc)
         Row(Modifier.fillMaxWidth().padding(vertical = Spacing.x2), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = actions.onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.ink)
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
             }
-            Text("Notebook", style = t.title, color = c.ink)
+            Text(stringResource(R.string.notebook_title), style = t.title, color = c.ink)
         }
         if (state.total > 0) {
             Button(
@@ -118,10 +128,17 @@ fun NotebookScreen(state: NotebookUiState, now: Long, actions: NotebookActions, 
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics {
-                        contentDescription = if (state.dueToday > 0) "Review ${state.dueToday} due cards" else "Nothing due to review today"
+                        contentDescription = reviewDesc
                     },
             ) {
-                Text(if (state.dueToday > 0) "Review ${state.dueToday} due today" else "Nothing due today", style = t.label)
+                Text(
+                    if (state.dueToday > 0) {
+                        pluralStringResource(R.plurals.notebook_review_due, state.dueToday, state.dueToday)
+                    } else {
+                        stringResource(R.string.notebook_nothing_due)
+                    },
+                    style = t.label,
+                )
             }
             TextField(
                 value = state.query,
@@ -130,9 +147,9 @@ fun NotebookScreen(state: NotebookUiState, now: Long, actions: NotebookActions, 
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = Spacing.x3)
-                    .semantics { contentDescription = "Search the notebook" },
+                    .semantics { contentDescription = searchDesc },
                 textStyle = t.body.copy(color = c.ink),
-                placeholder = { Text("Search saved lines", style = t.body, color = c.inkFaint) },
+                placeholder = { Text(stringResource(R.string.notebook_search_hint), style = t.body, color = c.inkFaint) },
                 shape = RoundedCornerShape(Radius.sm),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = c.surfaceSunken,
@@ -144,15 +161,15 @@ fun NotebookScreen(state: NotebookUiState, now: Long, actions: NotebookActions, 
             )
         }
         when {
-            !state.loaded -> Text("Loading…", style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
+            !state.loaded -> Text(stringResource(R.string.common_loading), style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
             state.total == 0 -> Text(
-                "Nothing saved yet. Tap Save under a translation to keep it here.",
+                stringResource(R.string.notebook_empty),
                 style = t.body,
                 color = c.inkMuted,
                 modifier = Modifier.padding(top = Spacing.x8),
             )
             state.items.isEmpty() -> Text(
-                "No saved line matches \"${state.query}\".",
+                stringResource(R.string.notebook_no_match, state.query),
                 style = t.body,
                 color = c.inkMuted,
                 modifier = Modifier.padding(top = Spacing.x6),
@@ -169,18 +186,18 @@ fun NotebookScreen(state: NotebookUiState, now: Long, actions: NotebookActions, 
         AlertDialog(
             onDismissRequest = actions.onCancelDelete,
             containerColor = c.surface,
-            title = { Text("Delete this line?", style = t.title, color = c.ink) },
+            title = { Text(stringResource(R.string.notebook_delete_title), style = t.title, color = c.ink) },
             text = {
                 Text(
-                    "\"${entry.annotation.text}\" and its review progress will be removed from the notebook.",
+                    stringResource(R.string.notebook_delete_body, entry.annotation.text),
                     style = t.body,
                     color = c.inkMuted,
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             },
-            confirmButton = { TextButton(onClick = actions.onConfirmDelete) { Text("Delete", style = t.label, color = c.danger) } },
-            dismissButton = { TextButton(onClick = actions.onCancelDelete) { Text("Keep", style = t.label, color = c.inkMuted) } },
+            confirmButton = { TextButton(onClick = actions.onConfirmDelete) { Text(stringResource(R.string.common_delete), style = t.label, color = c.danger) } },
+            dismissButton = { TextButton(onClick = actions.onCancelDelete) { Text(stringResource(R.string.notebook_keep), style = t.label, color = c.inkMuted) } },
         )
     }
 }
@@ -190,14 +207,15 @@ private fun EntryRow(entry: NotebookEntry, now: Long, actions: NotebookActions) 
     val c = Monet.colors
     val t = Monet.type
     var menuOpen by remember { mutableStateOf(false) }
-    val due = dueLabel(entry, now)
+    val due = dueLabel(entry, now).asString()
+    val rowDesc = stringResource(R.string.notebook_row_label, entry.annotation.text, entry.annotation.translation, due)
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clickable { actions.onOpen(entry.annotation) }
             .semantics(mergeDescendants = true) {
-                contentDescription = "${entry.annotation.text}, ${entry.annotation.translation}, $due. Tap for details"
+                contentDescription = rowDesc
             }
             .padding(vertical = Spacing.x3),
         verticalAlignment = Alignment.CenterVertically,
@@ -206,7 +224,7 @@ private fun EntryRow(entry: NotebookEntry, now: Long, actions: NotebookActions) 
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.x1)) {
             Text(entry.annotation.text, style = t.body, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                entry.annotation.translation.ifEmpty { "No translation saved" },
+                entry.annotation.translation.ifEmpty { stringResource(R.string.notebook_no_translation) },
                 style = t.body,
                 color = c.inkMuted,
                 maxLines = 2,
@@ -215,11 +233,11 @@ private fun EntryRow(entry: NotebookEntry, now: Long, actions: NotebookActions) 
             Text(due, style = t.label, color = if (entry.dueAt <= now) c.seal else c.inkFaint)
         }
         IconButton(onClick = { menuOpen = true }) {
-            Icon(Icons.Outlined.MoreVert, contentDescription = "More actions for ${entry.annotation.text}", tint = c.inkMuted)
+            Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.notebook_more_actions, entry.annotation.text), tint = c.inkMuted)
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             DropdownMenuItem(
-                text = { Text("Delete", style = t.body, color = c.danger) },
+                text = { Text(stringResource(R.string.common_delete), style = t.body, color = c.danger) },
                 onClick = {
                     menuOpen = false
                     actions.onDelete(entry)

@@ -58,6 +58,8 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
 
 class OnboardingActions(
     val onTargetLang: (Lang) -> Unit,
@@ -111,9 +113,9 @@ fun OnboardingScreen(
             .padding(horizontal = Spacing.gutter, vertical = Spacing.x4),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("${step.ordinal + 1} of ${OnboardingStep.entries.size}", style = t.label, color = c.inkMuted)
+            Text(stringResource(R.string.onboarding_progress, step.ordinal + 1, OnboardingStep.entries.size), style = t.label, color = c.inkMuted)
             if (!step.isLast) {
-                TextButton(onClick = actions.onFinish) { Text("Skip", style = t.label, color = c.inkMuted) }
+                TextButton(onClick = actions.onFinish) { Text(stringResource(R.string.onboarding_skip), style = t.label, color = c.inkMuted) }
             }
         }
         Column(
@@ -129,7 +131,7 @@ fun OnboardingScreen(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.x2), verticalAlignment = Alignment.CenterVertically) {
             if (!step.isFirst) {
-                TextButton(onClick = { step = step.previous() }) { Text("Back", style = t.label, color = c.ink) }
+                TextButton(onClick = { step = step.previous() }) { Text(stringResource(R.string.common_back), style = t.label, color = c.ink) }
             }
             Button(
                 onClick = { if (step.isLast) actions.onFinish() else step = step.next() },
@@ -137,7 +139,7 @@ fun OnboardingScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = c.seal, contentColor = c.paper),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) {
-                Text(if (step.isLast) "Start using Monet" else "Next", style = t.label)
+                Text(stringResource(if (step.isLast) R.string.onboarding_start else R.string.onboarding_next), style = t.label)
             }
         }
     }
@@ -154,8 +156,8 @@ private fun StepBody(text: String) = Text(text, style = Monet.type.body, color =
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LanguageStep(selected: Lang, onSelect: (Lang) -> Unit) {
-    StepTitle("What should Monet translate into?")
-    StepBody("You can change this any time in Settings.")
+    StepTitle(stringResource(R.string.onboarding_lang_title))
+    StepBody(stringResource(R.string.onboarding_lang_body))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.x2), verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
         listOf(Lang.ZH to "中文", Lang.ES to "Español", Lang.EN to "English").forEach { (lang, label) ->
             ChoiceChip(label, lang == selected) { onSelect(lang) }
@@ -186,20 +188,20 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun LensStep(overlayAllowed: Boolean, reducedMotion: Boolean, onRequest: () -> Unit) {
     val c = Monet.colors
-    StepTitle("Read anything on your screen")
+    StepTitle(stringResource(R.string.onboarding_lens_title))
     LensDemo(reducedMotion)
-    StepBody("A small seal floats over your apps. Tap it and Monet translates the lines you are reading, right where they are.")
+    StepBody(stringResource(R.string.onboarding_lens_body))
     if (overlayAllowed) {
-        Text("Display over other apps: allowed", style = Monet.type.label, color = c.success)
+        Text(stringResource(R.string.onboarding_overlay_allowed), style = Monet.type.label, color = c.success)
     } else {
-        StepBody("To float over other apps, Monet needs the “Display over other apps” permission.")
+        StepBody(stringResource(R.string.onboarding_overlay_needed))
         OutlinedButton(
             onClick = onRequest,
             shape = RoundedCornerShape(Radius.sm),
             border = androidx.compose.foundation.BorderStroke(1.dp, c.seal),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-            Text("Allow display over other apps", style = Monet.type.label, color = c.seal)
+            Text(stringResource(R.string.onboarding_overlay_allow), style = Monet.type.label, color = c.seal)
         }
     }
 }
@@ -223,13 +225,14 @@ fun LensDemo(reducedMotion: Boolean, modifier: Modifier = Modifier) {
         demoFrame(phase)
     }
     val shape = RoundedCornerShape(Radius.md)
+    val demoDescription = stringResource(R.string.onboarding_demo_description)
     Box(
         modifier
             .fillMaxWidth()
             .height(128.dp)
             .background(c.surface, shape)
             .border(1.dp, c.hairline, shape)
-            .clearAndSetSemantics { contentDescription = "Demo: the lens highlights a line of Chinese and shows its translation over it." },
+            .clearAndSetSemantics { contentDescription = demoDescription },
     ) {
         Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(48.dp).alpha(frame.bandAlpha).background(c.sealSoft))
         Box(Modifier.align(Alignment.CenterStart).width(2.dp).height(48.dp).alpha(frame.bandAlpha).background(c.seal))
@@ -258,9 +261,9 @@ fun LensDemo(reducedMotion: Boolean, modifier: Modifier = Modifier) {
 
 @Composable
 private fun CaptureStep() {
-    StepTitle("Screen capture, only when you ask")
-    StepBody("The first time you turn the lens on, Android shows its own prompt asking to capture your screen. Tap Start now to allow it.")
-    StepBody("Monet reads the screen on your device. Only the text you choose to translate is sent to the server, never the image.")
+    StepTitle(stringResource(R.string.onboarding_capture_title))
+    StepBody(stringResource(R.string.onboarding_capture_body1))
+    StepBody(stringResource(R.string.onboarding_capture_body2))
 }
 
 // ---- 4. Try it -----------------------------------------------------------------------------
@@ -268,8 +271,8 @@ private fun CaptureStep() {
 @Composable
 private fun TryStep(onTry: (String) -> Unit) {
     val c = Monet.colors
-    StepTitle("Try it")
-    StepBody("Tap any line to see how Monet explains it.")
+    StepTitle(stringResource(R.string.onboarding_try_title))
+    StepBody(stringResource(R.string.onboarding_try_body))
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
         TrySamples.forEach { line ->
             val shape = RoundedCornerShape(Radius.md)

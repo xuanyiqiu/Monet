@@ -10,6 +10,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.uiPlural
 
 class DocumentLogicTest {
     private fun doc(status: DocumentStatus, progress: Double = 0.0, pages: Int? = null, error: String? = null) = Document(
@@ -41,13 +45,13 @@ class DocumentLogicTest {
 
     @Test
     fun `status labels follow the design system wording`() {
-        assertEquals("Queued", statusLabel(doc(DocumentStatus.QUEUED)))
-        assertEquals("Processing · 42%", statusLabel(doc(DocumentStatus.PROCESSING, progress = 0.42)))
-        assertEquals("12 pages", statusLabel(doc(DocumentStatus.READY, 1.0, pages = 12)))
-        assertEquals("1 page", statusLabel(doc(DocumentStatus.READY, 1.0, pages = 1)))
-        assertEquals("Ready", statusLabel(doc(DocumentStatus.READY, 1.0, pages = null)))
-        assertEquals("Failed · Scanned PDF", statusLabel(doc(DocumentStatus.FAILED, error = "Scanned PDF")))
-        assertEquals("Failed", statusLabel(doc(DocumentStatus.FAILED)))
+        assertEquals(uiText(R.string.library_status_queued), statusLabel(doc(DocumentStatus.QUEUED)))
+        assertEquals(uiText(R.string.library_status_processing, 42), statusLabel(doc(DocumentStatus.PROCESSING, progress = 0.42)))
+        assertEquals(uiPlural(R.plurals.library_pages, 12), statusLabel(doc(DocumentStatus.READY, 1.0, pages = 12)))
+        assertEquals(uiPlural(R.plurals.library_pages, 1), statusLabel(doc(DocumentStatus.READY, 1.0, pages = 1)))
+        assertEquals(uiText(R.string.library_status_ready), statusLabel(doc(DocumentStatus.READY, 1.0, pages = null)))
+        assertEquals(uiText(R.string.library_status_failed_reason, "Scanned PDF"), statusLabel(doc(DocumentStatus.FAILED, error = "Scanned PDF")))
+        assertEquals(uiText(R.string.library_status_failed), statusLabel(doc(DocumentStatus.FAILED)))
     }
 
     @Test
@@ -55,7 +59,7 @@ class DocumentLogicTest {
         assertEquals(1f, progressFraction(doc(DocumentStatus.PROCESSING, progress = 4.0))!!, 0f)
         assertEquals(0f, progressFraction(doc(DocumentStatus.PROCESSING, progress = -1.0))!!, 0f)
         assertNull(progressFraction(doc(DocumentStatus.READY, progress = 1.0)))
-        assertEquals("Processing · 100%", statusLabel(doc(DocumentStatus.PROCESSING, progress = 7.0)))
+        assertEquals(uiText(R.string.library_status_processing, 100), statusLabel(doc(DocumentStatus.PROCESSING, progress = 7.0)))
     }
 
     @Test
