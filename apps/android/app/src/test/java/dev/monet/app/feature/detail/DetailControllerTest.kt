@@ -150,4 +150,30 @@ class DetailControllerTest {
         val failed = controller.extras.await { it.report is ReportState.Failed }.report as ReportState.Failed
         assertEquals("Slow down", failed.message)
     }
+
+    @Test
+    fun `a fetch is reported once even with nobody observing the state`() = runBlocking {
+        val reported = java.util.concurrent.CopyOnWriteArrayList<dev.monet.app.core.network.Annotation>()
+        val controller = DetailController(scope, api, settings, "你好", onFetched = { reported += it })
+        // No collector of the sheet is involved: the controller itself reports on completion.
+        withTimeout(5_000) { while (reported.isEmpty()) kotlinx.coroutines.delay(10) }
+        val a = ready(controller).annotation
+        // Observing again later (sheet reopened on the retained controller) does not report again.
+        controller.state.first()
+        controller.state.first()
+        kotlinx.coroutines.delay(100)
+        assertEquals(listOf(a), reported.toList())
+    }
+
+    @Test
+    fun `a provided annotation is never reported`() = runBlocking {
+        val provided = FakeMonetApi(latencyMs = 0).annotate(
+            dev.monet.app.core.network.AnnotateRequest(text = "你好", targetLang = dev.monet.app.core.network.Lang.EN),
+        )
+        var calls = 0
+        val controller = DetailController(scope, api, settings, "你好", provided = provided, onFetched = { calls++ })
+        ready(controller)
+        kotlinx.coroutines.delay(100)
+        assertEquals(0, calls)
+    }
 }

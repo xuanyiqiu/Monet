@@ -113,7 +113,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val container = container
         // Only the first launch carries the intent; after rotation the ViewModel already has the text.
-        if (savedInstanceState == null) handleIncoming(intent)
+        if (savedInstanceState == null) handleLaunchIntent(intent)
+        // The last result belongs to the account: the ViewModel drops it on a real sign-out transition.
+        lifecycleScope.launch {
+            container.auth.state.collect(viewModel::onAuthState)
+        }
         setContent {
             val settingsViewModel: SettingsViewModel = viewModel(
                 factory = viewModelFactory { initializer { SettingsViewModel(container.settingsRepository) } },
@@ -168,7 +172,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                sheetText?.let { DetailSheet(text = it, onDismiss = viewModel::dismiss, provided = sheetAnnotation) }
+                sheetText?.let { DetailSheet(text = it, onDismiss = viewModel::dismiss, provided = sheetAnnotation, onLoaded = viewModel.resultReporter()) }
                 if (showCaptureNotice) {
                     AlertDialog(
                         onDismissRequest = viewModel::dismissCaptureNotice,
@@ -207,6 +211,7 @@ class MainActivity : ComponentActivity() {
         when (val current = screen) {
             Screen.Home -> {
                 val lens by LensState.state.collectAsStateWithLifecycle()
+                val lastResult by viewModel.lastResult.collectAsStateWithLifecycle()
                 HomeScreen(
                     onExplain = viewModel::explain,
                     onOpenSettings = { viewModel.open(Screen.Settings) },
@@ -214,6 +219,8 @@ class MainActivity : ComponentActivity() {
                     onOpenNotebook = { viewModel.open(Screen.Notebook) },
                     lensRunning = lens.running,
                     onToggleLens = ::toggleLens,
+                    lastResult = lastResult,
+                    onOpenLastResult = viewModel::openLastResult,
                 )
             }
             Screen.Settings -> SettingsScreen(
@@ -265,7 +272,29 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncoming(intent)
+        handleLaunchIntent(intent)
+    }
+
+    /** Debug builds only: `--es monet.api fake|local` picks the API for this launch. */
+    private suspend fun applyDebugApiOverride(intent: Intent) {
+        if (!BuildConfig.DEBUG) return
+        val override = debugApiOverride(intent.getStringExtra(DEBUG_API_EXTRA)) ?: return
+        val repo = container.settingsRepository
+        when (override) {
+            DebugApiOverride.FAKE -> repo.setUseFakeApi(true)
+            DebugApiOverride.LOCAL -> {
+                repo.setApiBaseUrl(DEBUG_LOCAL_API_URL)
+                repo.setUseFakeApi(false)
+            }
+        }
+    }
+
+    /** Applies the debug API override first, then handles the intent, so a share never uses stale settings. */
+    private fun handleLaunchIntent(intent: Intent) {
+        lifecycleScope.launch {
+            applyDebugApiOverride(intent)
+            handleIncoming(intent)
+        }
     }
 
     private fun handleIncoming(intent: Intent) {
