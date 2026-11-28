@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -217,6 +218,16 @@ class MainActivity : ComponentActivity() {
                 val lastResult by viewModel.lastResult.collectAsStateWithLifecycle()
                 val notebookEntries by container.notebook.entries.collectAsStateWithLifecycle()
                 LaunchedEffect(Unit) { container.notebook.load() }
+                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                var now by androidx.compose.runtime.remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(lifecycleOwner) {
+                    lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                        while (true) {
+                            now = System.currentTimeMillis()
+                            kotlinx.coroutines.delay(60_000)
+                        }
+                    }
+                }
                 HomeScreen(
                     onExplain = viewModel::explain,
                     onOpenSettings = { viewModel.open(Screen.Settings) },
@@ -226,7 +237,7 @@ class MainActivity : ComponentActivity() {
                     onToggleLens = ::toggleLens,
                     lastResult = lastResult,
                     onOpenLastResult = viewModel::openLastResult,
-                    notebookDue = notebookDueCount(notebookEntries, System.currentTimeMillis()),
+                    notebookDue = notebookDueCount(notebookEntries, now),
                 )
             }
             Screen.Settings -> SettingsScreen(
