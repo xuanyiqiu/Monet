@@ -30,13 +30,22 @@ import dev.monet.app.ui.theme.Radius
 /** Bottom sheet that explains [text]. State is keyed by text so a new selection restarts loading. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailSheet(text: String, onDismiss: () -> Unit, provided: Annotation? = null) {
+fun DetailSheet(
+    text: String,
+    onDismiss: () -> Unit,
+    provided: Annotation? = null,
+    /**
+     * Reports a freshly fetched explanation (never one passed in via [provided]). It is bound when the
+     * retained ViewModel is created, so it must outlive the sheet (e.g. a method of an activity ViewModel).
+     */
+    onLoaded: (Annotation) -> Unit = {},
+) {
     val context = LocalContext.current
     val container = (context.applicationContext as MonetApp).container
     val viewModel: DetailViewModel = viewModel(
         key = "detail:$text",
         factory = viewModelFactory {
-            initializer { DetailViewModel(container.api, container.settingsRepository, text, container.notebook, provided) }
+            initializer { DetailViewModel(container.api, container.settingsRepository, text, container.notebook, provided, onLoaded) }
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()

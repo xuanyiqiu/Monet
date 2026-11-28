@@ -58,6 +58,8 @@ class DetailController(
     private val notebook: NotebookRepository? = null,
     /** A stored explanation (from the notebook): shown at once, with no network call. */
     provided: Annotation? = null,
+    /** Called once per successful fetch (never for [provided]), even if the sheet was dismissed meanwhile. */
+    private val onFetched: (Annotation) -> Unit = {},
 ) {
     private val _state = MutableStateFlow<DetailUiState>(DetailUiState.Loading)
     val state: StateFlow<DetailUiState> = _state.asStateFlow()
@@ -118,7 +120,9 @@ class DetailController(
                 return@launch
             }
             _state.value = try {
-                DetailUiState.Ready(api.annotate(AnnotateRequest(text = text, sourceLang = s.sourceLang, targetLang = s.targetLang)), s.pinyinStyle)
+                val annotation = api.annotate(AnnotateRequest(text = text, sourceLang = s.sourceLang, targetLang = s.targetLang))
+                onFetched(annotation)
+                DetailUiState.Ready(annotation, s.pinyinStyle)
             } catch (e: ApiException) {
                 DetailUiState.Failed(offline = e.isOffline, message = e.problem?.detail ?: e.problem?.title ?: "Something went wrong")
             }
@@ -136,8 +140,9 @@ class DetailViewModel(
     text: String,
     notebook: NotebookRepository? = null,
     provided: Annotation? = null,
+    onFetched: (Annotation) -> Unit = {},
 ) : ViewModel() {
-    private val controller = DetailController(viewModelScope, api, settings, text, notebook, provided)
+    private val controller = DetailController(viewModelScope, api, settings, text, notebook, provided, onFetched)
     val state: StateFlow<DetailUiState> get() = controller.state
     val extras: StateFlow<DetailExtras> get() = controller.extras
 
