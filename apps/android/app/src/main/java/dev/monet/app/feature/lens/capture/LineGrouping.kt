@@ -27,7 +27,7 @@ data class TextBlock(val lines: List<ScreenLine>) {
     val bottom: Int get() = lines.maxOf { it.bottom }
 }
 
-private fun isCjk(c: Char): Boolean =
+internal fun isCjk(c: Char): Boolean =
     c.code in 0x2E80..0x9FFF || c.code in 0xF900..0xFAFF || c.code in 0xFF00..0xFFEF || c.code in 0x3000..0x303F
 
 /** CJK text flows without spaces; Latin lines need one between them. */

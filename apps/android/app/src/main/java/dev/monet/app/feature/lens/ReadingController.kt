@@ -33,6 +33,7 @@ import dev.monet.app.feature.lens.capture.buildReadingUnits
 import dev.monet.app.feature.lens.capture.cardAlpha
 import dev.monet.app.feature.lens.capture.cardAtTop
 import dev.monet.app.feature.lens.capture.excludeRegions
+import dev.monet.app.feature.lens.capture.dropChrome
 import dev.monet.app.feature.lens.capture.groupIntoBlocks
 import dev.monet.app.feature.lens.capture.isReadable
 import dev.monet.app.feature.lens.capture.matchKey
@@ -195,8 +196,9 @@ internal class ReadingController(
             val regions = ownRegions() + cardRegion()
             val contentTop = host.statusBarPx()
             val navBar = host.navigationBarPx()
+            val topBand = contentTop + host.px(TOOLBAR_HEIGHT_DP.dp)
             try {
-                val analysis = withContext(Dispatchers.Default) { analyse(cap, regions, contentTop, navBar) }
+                val analysis = withContext(Dispatchers.Default) { analyse(cap, regions, contentTop, navBar, topBand) }
                 if (analysis == null) {
                     // A device that gives no frame after re-attaching: stop detaching for good.
                     if (DETACH_WHEN_IDLE) cap.keepAttached()
@@ -243,12 +245,12 @@ internal class ReadingController(
     }
 
     /** Grab, recognize and group, all off the main thread. Null when no frame arrived in time. */
-    private suspend fun analyse(cap: ScreenCapturer, regions: List<SelRect>, contentTop: Int, navBar: Int): Analysis? {
+    private suspend fun analyse(cap: ScreenCapturer, regions: List<SelRect>, contentTop: Int, navBar: Int, topBand: Int): Analysis? {
         val frame = awaitFrame(cap) ?: return null
         try {
             val screen = cap.size
             val mapping = CaptureSize(frame.width, frame.height, screen.screenWidth, screen.screenHeight)
-            val lines = excludeRegions(mapping.toScreen(recognizer.recognize(frame)), regions)
+            val lines = dropChrome(excludeRegions(mapping.toScreen(recognizer.recognize(frame)), regions), topBand)
             if (Log.isLoggable(TAG, Log.DEBUG)) lines.forEach { Log.d(TAG, "line [${it.left},${it.top} ${it.right},${it.bottom}] ${it.text}") }
             val contentBottom = screen.screenHeight - navBar
             // System bars are not page content, and neither are address bars or bare counters.
@@ -491,7 +493,7 @@ internal class ReadingController(
                     val unit = byId[line.id] ?: return@forEach
                     store.put(
                         unit.text, target, source,
-                        if (line.translation.isEmpty()) {
+                        if (line.translation.isBlank()) {
                             ChipText.Unavailable(null)
                         } else {
                             ChipText.Text(line.translation, line.expressions.firstOrNull()?.kind?.underlineStyle())
@@ -523,6 +525,7 @@ internal class ReadingController(
         const val FRAME_RETRY_MS = 100L
         const val DISPLAY_CHANGE_SETTLE_MS = 600L
         const val MAX_LINES = 40
+        const val TOOLBAR_HEIGHT_DP = 56
         const val MAX_LINE_CHARS = 500
         const val MAX_CONTEXT_CHARS = 1_800
         const val DEFAULT_CARD_ALPHA = 0.9f
