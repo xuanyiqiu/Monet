@@ -22,6 +22,15 @@ class TranslationStoreTest {
     }
 
     @Test
+    fun `a blank translation is stored as a failure and retried after the throttle`() {
+        store.put("你好", en, auto, ChipText.Text(""))
+        assertEquals(ChipText.Unavailable(null), store.get("你好", en, auto))
+        assertFalse(store.needsRequest("你好", en, auto))
+        now = 30_000
+        assertTrue(store.needsRequest("你好", en, auto))
+    }
+
+    @Test
     fun `a different target language misses`() {
         store.put("你好世界", en, auto, ChipText.Text("Hello world"))
         assertNull(store.get("你好世界", Lang.ES, auto))

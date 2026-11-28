@@ -42,6 +42,9 @@ class AppContainer(context: Context) {
         fake = FakeMonetApi(),
         cache = annotations,
     )
+
+    /** Wakes the server (cold start) when the process or the Lens starts. */
+    val prewarmer = dev.monet.app.core.network.ServerPrewarmer(api)
 }
 
 private class SwitchingMonetApi(

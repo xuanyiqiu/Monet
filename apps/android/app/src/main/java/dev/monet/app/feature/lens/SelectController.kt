@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import dev.monet.app.core.network.AnnotateRequest
 import dev.monet.app.core.network.ApiException
 import dev.monet.app.core.network.Depth
+import dev.monet.app.core.network.isDegraded
 import dev.monet.app.feature.lens.capture.CaptureHold
 import dev.monet.app.feature.lens.capture.CaptureSize
 import dev.monet.app.feature.lens.capture.DETACH_WHEN_IDLE
@@ -136,9 +137,12 @@ internal class SelectController(
             val card = try {
                 val settings = host.container.settingsRepository.settings.first()
                 // `fast` keeps the card quick; the Detail sheet asks for `full`.
-                CardState.Ready(
-                    host.container.api.annotate(AnnotateRequest(text = text, targetLang = settings.targetLang, depth = Depth.FAST)),
-                )
+                val annotation = host.container.api.annotate(AnnotateRequest(text = text, targetLang = settings.targetLang, depth = Depth.FAST))
+                if (isDegraded(annotation)) {
+                    CardState.Failed(false, "Translation unavailable right now. The AI service is busy.")
+                } else {
+                    CardState.Ready(annotation)
+                }
             } catch (e: ApiException) {
                 CardState.Failed(e.isOffline, e.problem?.detail ?: e.problem?.title ?: "Something went wrong")
             }

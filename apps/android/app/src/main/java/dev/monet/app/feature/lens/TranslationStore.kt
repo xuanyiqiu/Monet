@@ -22,7 +22,9 @@ class TranslationStore(
     fun put(text: String, target: Lang, source: SourceLang, value: ChipText) {
         val k = key(text, target, source)
         entries.remove(k)
-        entries[k] = Entry(value, clock())
+        // A blank translation is a degraded answer: it counts as a failure (and is retried after the throttle).
+        val stored = if (value is ChipText.Text && value.value.isBlank()) ChipText.Unavailable(null) else value
+        entries[k] = Entry(stored, clock())
         while (entries.size > capacity) entries.remove(entries.keys.first())
     }
 

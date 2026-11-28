@@ -10,5 +10,6 @@ class MonetApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.prewarmer.prewarm()
     }
 }

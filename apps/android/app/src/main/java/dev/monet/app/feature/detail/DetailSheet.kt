@@ -56,7 +56,7 @@ fun DetailSheet(
     LaunchedEffect(speaker) { container.settingsRepository.settings.collect { speaker.speed = it.ttsSpeed } }
 
     val actions = remember(text, state, extras) {
-        buildDetailActions(context, speaker, text, state, onRetry = viewModel::load, extras = extras, onSave = viewModel::save, onReport = viewModel::report)
+        buildDetailActions(context, speaker, text, state, onRetry = viewModel::retry, extras = extras, onSave = viewModel::save, onReport = viewModel::report)
     }
 
     ModalBottomSheet(
