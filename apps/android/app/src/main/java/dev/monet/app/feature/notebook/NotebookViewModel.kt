@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.uiPlural
 
 /** Cards in one review session; the same cap the review screen uses. */
 const val REVIEW_LIMIT = 10
@@ -31,13 +35,13 @@ data class NotebookUiState(
 )
 
 /** "Due now", "Due in 3 days": a short label for the list. */
-fun dueLabel(entry: NotebookEntry, now: Long): String {
+fun dueLabel(entry: NotebookEntry, now: Long): UiText {
     val ms = entry.dueAt - now
-    if (ms <= 0) return "Due now"
+    if (ms <= 0) return uiText(R.string.due_now)
     val hours = (ms + HOUR_MS - 1) / HOUR_MS
-    if (hours < 24) return if (hours <= 1) "Due in 1 hour" else "Due in $hours hours"
+    if (hours < 24) return uiPlural(R.plurals.due_in_hours, hours.toInt())
     val days = (ms + DAY_MS - 1) / DAY_MS
-    return if (days == 1L) "Due tomorrow" else "Due in $days days"
+    return if (days == 1L) uiText(R.string.due_tomorrow) else uiPlural(R.plurals.due_in_days, days.toInt())
 }
 
 private const val HOUR_MS = 60L * 60 * 1000

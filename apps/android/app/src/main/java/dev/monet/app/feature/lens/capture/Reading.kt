@@ -3,6 +3,9 @@ package dev.monet.app.feature.lens.capture
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
 
 /** What the reading band steps over: one text block (a paragraph, a chat message, a caption). */
 data class ReadingUnit(
@@ -43,13 +46,13 @@ data class ReadingSession(
     /** Changing the step size keeps the band where it is. */
     fun withLinesPerStep(n: Int): ReadingSession = copy(linesPerStep = n.coerceAtLeast(1))
 
-    val label: String
+    val label: UiText
         get() = when {
-            units.isEmpty() -> "Nothing to read"
+            units.isEmpty() -> uiText(R.string.lens_reading_nothing)
             // After a scroll that showed nothing new, the band waits past the last unit.
-            active.isEmpty() -> "All read"
-            end - index <= 1 -> "${index + 1} of ${units.size}"
-            else -> "${index + 1}–$end of ${units.size}"
+            active.isEmpty() -> uiText(R.string.lens_reading_all_read)
+            end - index <= 1 -> uiText(R.string.lens_reading_position, index + 1, units.size)
+            else -> uiText(R.string.lens_reading_range, index + 1, end, units.size)
         }
 }
 

@@ -48,6 +48,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
 
 /**
  * Auto mode. Reads the screen into units, walks them a few at a time, highlights the active ones
@@ -202,7 +205,7 @@ internal class ReadingController(
                 if (analysis == null) {
                     // A device that gives no frame after re-attaching: stop detaching for good.
                     if (DETACH_WHEN_IDLE) cap.keepAttached()
-                    if (fresh) host.toast("Could not capture the screen.")
+                    if (fresh) host.toast(R.string.lens_toast_capture_failed)
                     reread.done()
                     setHidden(false)
                     releaseCaptureIfIdle()
@@ -210,7 +213,7 @@ internal class ReadingController(
                 }
                 val units = analysis.units
                 if (fresh && units.isEmpty()) {
-                    host.toast("No text found.")
+                    host.toast(R.string.lens_toast_no_text)
                     if (isReading) stop() else releaseCaptureIfIdle()
                     return@launch
                 }
@@ -236,7 +239,7 @@ internal class ReadingController(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Reading the screen failed", e)
-                if (fresh) host.toast("Could not read the screen.")
+                if (fresh) host.toast(R.string.lens_toast_read_failed)
                 reread.done()
                 setHidden(false)
                 releaseCaptureIfIdle()
@@ -312,7 +315,7 @@ internal class ReadingController(
                 }
                 if (event == FrameGate.Event.RESTLESS) {
                     following = false
-                    host.toast("This screen keeps moving, so Monet stopped following it. Tap Read again for an update.")
+                    host.toast(R.string.lens_toast_restless)
                 }
                 read(fresh = false)
                 break
@@ -506,7 +509,7 @@ internal class ReadingController(
                 wanted.forEach { if (store.get(it.text, target, source) == ChipText.Loading) store.forget(it.text, target, source) }
                 throw e
             } catch (e: ApiException) {
-                val note = if (e.isOffline) "Can't reach the server." else e.problem?.title
+                val note = if (e.isOffline) uiText(R.string.common_unreachable) else e.problem?.title?.let { UiText.Raw(it) }
                 wanted.forEach { store.put(it.text, target, source, ChipText.Unavailable(note)) }
             } catch (e: Exception) {
                 Log.e(TAG, "Translating the screen failed", e)

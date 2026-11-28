@@ -25,6 +25,7 @@ import dev.monet.app.core.settings.ThemeMode
 import dev.monet.app.feature.lens.capture.realDisplaySize
 import dev.monet.app.ui.theme.MonetTheme
 import kotlinx.coroutines.CoroutineScope
+import androidx.annotation.StringRes
 
 /** What the Lens's parts share: the service's overlay windows, its coroutine scope and the app's services. */
 internal class LensHost(
@@ -52,7 +53,7 @@ internal class LensHost(
         return if (id > 0) service.resources.getDimensionPixelSize(id) else 0
     }
 
-    fun toast(message: String) = Toast.makeText(service, message, Toast.LENGTH_LONG).show()
+    fun toast(@StringRes message: Int) = Toast.makeText(service, message, Toast.LENGTH_LONG).show()
 
     /**
      * Layout params for an overlay window placed in display pixels (system bars included), so its

@@ -59,6 +59,7 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import androidx.compose.ui.res.stringResource
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -72,7 +73,7 @@ class MainActivity : ComponentActivity() {
             if (result.resultCode == RESULT_OK && data != null) {
                 startLens(this, result.resultCode, data)
             } else {
-                Toast.makeText(this, "Allow screen capture so Monet can read other apps.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, R.string.toast_allow_capture, Toast.LENGTH_LONG).show()
             }
         }
 
@@ -100,7 +101,7 @@ class MainActivity : ComponentActivity() {
         when {
             LensState.state.value.running -> stopLens(this)
             !canDrawOverlays(this) -> {
-                Toast.makeText(this, "Allow \"Display over other apps\" for Monet, then come back.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, R.string.toast_allow_overlay, Toast.LENGTH_LONG).show()
                 startActivity(overlaySettingsIntent(this))
             }
             needsNotificationPermission(this) -> notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -177,10 +178,10 @@ class MainActivity : ComponentActivity() {
                     AlertDialog(
                         onDismissRequest = viewModel::dismissCaptureNotice,
                         containerColor = Monet.colors.surface,
-                        title = { Text("Screen capture", style = Monet.type.title, color = Monet.colors.ink) },
+                        title = { Text(stringResource(R.string.capture_notice_title), style = Monet.type.title, color = Monet.colors.ink) },
                         text = {
                             Text(
-                                "Next, Android will ask to let Monet capture your screen. Monet reads it on your device and only sends the text you choose to translate.",
+                                stringResource(R.string.capture_notice_body),
                                 style = Monet.type.body,
                                 color = Monet.colors.inkMuted,
                             )
@@ -190,11 +191,11 @@ class MainActivity : ComponentActivity() {
                                 viewModel.dismissCaptureNotice()
                                 settingsViewModel.setCaptureExplained(true)
                                 requestCapture()
-                            }) { Text("Continue", style = Monet.type.label, color = Monet.colors.seal) }
+                            }) { Text(stringResource(R.string.common_continue), style = Monet.type.label, color = Monet.colors.seal) }
                         },
                         dismissButton = {
                             TextButton(onClick = viewModel::dismissCaptureNotice) {
-                                Text("Not now", style = Monet.type.label, color = Monet.colors.inkMuted)
+                                Text(stringResource(R.string.common_not_now), style = Monet.type.label, color = Monet.colors.inkMuted)
                             }
                         },
                     )
@@ -302,14 +303,14 @@ class MainActivity : ComponentActivity() {
             is IncomingShare.Text -> viewModel.explain(share.text)
             is IncomingShare.File -> {
                 val uri = intent.streamUri() ?: return
-                Toast.makeText(this, "Uploading document…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.upload_started, Toast.LENGTH_SHORT).show()
                 lifecycleScope.launch {
                     val error = uploadFromUri(container.api, container.settingsRepository, contentResolver, uri)
-                    if (error == null) viewModel.open(Screen.Library) else Toast.makeText(this@MainActivity, error, Toast.LENGTH_LONG).show()
+                    if (error == null) viewModel.open(Screen.Library) else Toast.makeText(this@MainActivity, error.resolve(this@MainActivity), Toast.LENGTH_LONG).show()
                 }
             }
             IncomingShare.Unsupported ->
-                Toast.makeText(this, "Choose a PDF, DOCX or TXT file.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, R.string.upload_unsupported, Toast.LENGTH_LONG).show()
             IncomingShare.Nothing -> Unit
         }
     }

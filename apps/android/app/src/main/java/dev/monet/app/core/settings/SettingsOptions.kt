@@ -2,6 +2,9 @@ package dev.monet.app.core.settings
 
 import dev.monet.app.feature.lens.capture.LINES_ALL
 import kotlin.math.abs
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
 
 /** Lines per step choices; [LINES_ALL] means "the whole screen at once". */
 val LINES_OPTIONS: List<Int> = listOf(1, 2, 3, 5, 10, LINES_ALL)
@@ -12,7 +15,7 @@ fun snapLines(value: Int): Int {
     return LINES_OPTIONS.dropLast(1).minByOrNull { abs(it - value) } ?: LINES_OPTIONS.first()
 }
 
-fun linesLabel(lines: Int): String = if (lines >= LINES_ALL) "All" else lines.toString()
+fun linesLabel(lines: Int): UiText = if (lines >= LINES_ALL) uiText(R.string.settings_lines_all) else UiText.Raw(lines.toString())
 
 /** Next/previous option from [current]; stays put at either end. */
 fun stepLinesOption(current: Int, delta: Int): Int {

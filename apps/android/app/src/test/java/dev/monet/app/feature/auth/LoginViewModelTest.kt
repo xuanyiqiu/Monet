@@ -5,6 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.uiPlural
 
 class LoginViewModelTest {
     @Test
@@ -22,9 +26,10 @@ class LoginViewModelTest {
         val raw = "raw server detail"
         AuthException.Kind.entries.forEach { kind ->
             val text = loginMessage(AuthException(kind, raw))
-            assertTrue(text.isNotBlank())
-            assertFalse(text.contains(raw))
+            // Always a resource, never the server's raw text.
+            assertTrue(text is UiText.Res)
+            assertFalse(text.toString().contains(raw))
         }
-        assertEquals("Wrong email or password.", loginMessage(AuthException(AuthException.Kind.INVALID_CREDENTIALS, "x")))
+        assertEquals(uiText(R.string.login_error_credentials), loginMessage(AuthException(AuthException.Kind.INVALID_CREDENTIALS, "x")))
     }
 }

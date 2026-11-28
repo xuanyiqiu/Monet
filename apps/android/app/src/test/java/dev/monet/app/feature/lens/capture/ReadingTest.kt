@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.uiPlural
 
 class ReadingTest {
     private fun unit(i: Int) = ReadingUnit("u$i", "text $i", SelRect(0, i * 100, 500, i * 100 + 60), lineCount = 1)
@@ -53,13 +57,13 @@ class ReadingTest {
         val s = session(count = 0, step = 2)
         assertTrue(s.active.isEmpty())
         assertFalse(s.hasNext)
-        assertEquals("Nothing to read", s.label)
+        assertEquals(uiText(R.string.lens_reading_nothing), s.label)
     }
 
     @Test
     fun `labels show a range or a single position`() {
-        assertEquals("1–2 of 5", session(5, 2).label)
-        assertEquals("5 of 5", session(5, 2, index = 4).label)
+        assertEquals(uiText(R.string.lens_reading_range, 1, 2, 5), session(5, 2).label)
+        assertEquals(uiText(R.string.lens_reading_position, 5, 5), session(5, 2, index = 4).label)
     }
 
     @Test

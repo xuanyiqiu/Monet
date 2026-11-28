@@ -4,11 +4,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import dev.monet.app.core.ui.UiText
 
 enum class LensMode { OFF, AUTO, SELECT }
 
 /** What the pill needs to show about the active reading pass. */
-data class ReadingProgress(val label: String, val hasPrev: Boolean, val hasNext: Boolean)
+data class ReadingProgress(val label: UiText, val hasPrev: Boolean, val hasNext: Boolean)
 
 data class LensUiState(
     val running: Boolean = false,

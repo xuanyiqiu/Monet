@@ -22,18 +22,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.userText
 
 sealed interface PageLoad {
     data object Loading : PageLoad
     data class Ready(val page: DocumentPage) : PageLoad
-    data class Failed(val message: String) : PageLoad
+    data class Failed(val message: UiText) : PageLoad
 }
 
 data class SelectedLine(val pageIndex: Int, val line: DocumentLine)
 
 data class ReaderUiState(
     val document: Document? = null,
-    val error: String? = null,
+    val error: UiText? = null,
     /** True once the PDF file is on disk and open for rendering (PDF documents only). */
     val pdfReady: Boolean = false,
     val pages: Map<Int, PageLoad> = emptyMap(),
@@ -74,7 +78,7 @@ class ReaderViewModel(
                     else -> delay(3_000)
                 }
             } catch (e: ApiException) {
-                _state.update { it.copy(error = if (e.isOffline) "Can't reach the server." else e.problem?.title ?: "Something went wrong.") }
+                _state.update { it.copy(error = e.userText(uiText(R.string.common_went_wrong), useDetail = false)) }
                 return
             }
         }
@@ -96,9 +100,9 @@ class ReaderViewModel(
             pdf = opened
             _state.update { it.copy(pdfReady = true) }
         } catch (e: ApiException) {
-            _state.update { it.copy(error = if (e.isOffline) "Can't reach the server." else "Could not load the file.") }
+            _state.update { it.copy(error = if (e.isOffline) uiText(R.string.common_unreachable) else uiText(R.string.reader_error_load_file)) }
         } catch (e: Exception) {
-            _state.update { it.copy(error = "Could not open the PDF.") }
+            _state.update { it.copy(error = uiText(R.string.reader_error_open_pdf)) }
         }
     }
 
@@ -112,9 +116,9 @@ class ReaderViewModel(
             } catch (e: ApiException) {
                 PageLoad.Failed(
                     when {
-                        e.isOffline -> "Can't reach the server."
-                        e.status == 409 -> "This page is still being prepared."
-                        else -> e.problem?.title ?: "Could not load this page."
+                        e.isOffline -> uiText(R.string.common_unreachable)
+                        e.status == 409 -> uiText(R.string.reader_error_page_preparing)
+                        else -> e.userText(uiText(R.string.reader_error_page), useDetail = false)
                     },
                 )
             }

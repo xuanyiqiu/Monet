@@ -123,6 +123,8 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = false
+        // Every user-facing string lives in res/values*/strings.xml, in all three languages.
+        error += listOf("MissingTranslation", "ExtraTranslation", "HardcodedText")
     }
 }
 

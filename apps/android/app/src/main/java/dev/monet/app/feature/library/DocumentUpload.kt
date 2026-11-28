@@ -11,6 +11,10 @@ import dev.monet.app.core.settings.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.userText
 
 fun extensionFor(kind: DocumentKind): String = when (kind) {
     DocumentKind.PDF -> "pdf"
@@ -27,17 +31,16 @@ fun retryFileName(doc: Document): String {
 /** Only failed documents can be retried. */
 fun canRetry(doc: Document): Boolean = doc.status == DocumentStatus.FAILED
 
-private fun apiMessage(e: ApiException, fallback: String) =
-    if (e.isOffline) "Can't reach the server." else e.problem?.detail ?: e.problem?.title ?: fallback
+private fun apiMessage(e: ApiException, fallback: Int) = e.userText(uiText(fallback))
 
 /** Uploads a file the user picked or shared. Returns null on success, otherwise a short message. */
-suspend fun uploadFromUri(api: MonetApi, settings: SettingsRepository, resolver: ContentResolver, uri: Uri): String? =
+suspend fun uploadFromUri(api: MonetApi, settings: SettingsRepository, resolver: ContentResolver, uri: Uri): UiText? =
     try {
         val picked = withContext(Dispatchers.IO) { readPickedFile(resolver, uri) }
         val kind = picked?.let { kindFromFile(it.name, it.mime) }
         when {
-            picked == null -> "Could not open that file."
-            kind == null -> "Choose a PDF, DOCX or TXT file."
+            picked == null -> uiText(R.string.upload_open_failed)
+            kind == null -> uiText(R.string.upload_unsupported)
             else -> {
                 val prefs = settings.settings.first()
                 api.uploadDocument(
@@ -51,18 +54,18 @@ suspend fun uploadFromUri(api: MonetApi, settings: SettingsRepository, resolver:
             }
         }
     } catch (e: FileTooLargeException) {
-        e.message ?: "The file is too large."
+        uiText(R.string.upload_too_large)
     } catch (e: ApiException) {
-        apiMessage(e, "Upload failed.")
+        apiMessage(e, R.string.upload_failed)
     } catch (e: SecurityException) {
-        "Could not open that file."
+        uiText(R.string.upload_open_failed)
     }
 
 /**
  * The contract has no reprocess endpoint, so a retry downloads the original, uploads it again with
  * the same title and languages, then removes the failed one.
  */
-suspend fun retryDocument(api: MonetApi, doc: Document): String? =
+suspend fun retryDocument(api: MonetApi, doc: Document): UiText? =
     try {
         val bytes = api.downloadDocument(doc.id)
         api.uploadDocument(
@@ -76,5 +79,5 @@ suspend fun retryDocument(api: MonetApi, doc: Document): String? =
         runCatching { api.deleteDocument(doc.id) }
         null
     } catch (e: ApiException) {
-        apiMessage(e, "Could not retry the document.")
+        apiMessage(e, R.string.upload_retry_failed)
     }

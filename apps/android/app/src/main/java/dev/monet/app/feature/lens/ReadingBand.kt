@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import dev.monet.app.feature.detail.UnderlineStyle
 import dev.monet.app.feature.lens.capture.ReadingSession
 import dev.monet.app.ui.theme.Monet
+import dev.monet.app.core.ui.UiText
 
 sealed interface ChipText {
     data object Loading : ChipText
@@ -20,7 +21,7 @@ sealed interface ChipText {
     /** @param hint set when the line holds an idiom, meme or wordplay worth opening the details for. */
     data class Text(val value: String, val hint: UnderlineStyle? = null) : ChipText
 
-    data class Unavailable(val note: String?) : ChipText
+    data class Unavailable(val note: UiText?) : ChipText
 }
 
 data class ReadingUiState(

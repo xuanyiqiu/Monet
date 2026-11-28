@@ -25,6 +25,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import dev.monet.app.R
+import dev.monet.app.core.ui.UiText
+import dev.monet.app.core.ui.uiText
+import dev.monet.app.core.ui.uiPlural
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NotebookViewModelTest {
@@ -124,11 +128,11 @@ class NotebookViewModelTest {
     @Test
     fun `due label reads naturally`() {
         fun e(due: Long) = NotebookEntry("x", 0, annotate("你好"), due)
-        assertEquals("Due now", dueLabel(e(now - 5), now))
-        assertEquals("Due in 1 hour", dueLabel(e(now + 60_000), now))
-        assertEquals("Due in 5 hours", dueLabel(e(now + 5 * 3_600_000L - 1), now))
-        assertEquals("Due tomorrow", dueLabel(e(now + day), now))
-        assertEquals("Due in 3 days", dueLabel(e(now + 3 * day), now))
+        assertEquals(uiText(R.string.due_now), dueLabel(e(now - 5), now))
+        assertEquals(uiPlural(R.plurals.due_in_hours, 1), dueLabel(e(now + 60_000), now))
+        assertEquals(uiPlural(R.plurals.due_in_hours, 5), dueLabel(e(now + 5 * 3_600_000L - 1), now))
+        assertEquals(uiText(R.string.due_tomorrow), dueLabel(e(now + day), now))
+        assertEquals(uiPlural(R.plurals.due_in_days, 3), dueLabel(e(now + 3 * day), now))
     }
 
     // ---- Review view model ----

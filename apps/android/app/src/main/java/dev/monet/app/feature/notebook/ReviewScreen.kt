@@ -43,6 +43,8 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
 
 class ReviewActions(
     val onBack: () -> Unit,
@@ -65,6 +67,7 @@ fun ReviewScreen(state: ReviewUiState, actions: ReviewActions, modifier: Modifie
     val c = Monet.colors
     val t = Monet.type
     val session = state.session
+    val cardLabel = session?.let { stringResource(R.string.review_card_label, it.position, it.total) }.orEmpty()
     Column(
         modifier
             .fillMaxSize()
@@ -74,23 +77,23 @@ fun ReviewScreen(state: ReviewUiState, actions: ReviewActions, modifier: Modifie
     ) {
         Row(Modifier.fillMaxWidth().padding(vertical = Spacing.x2), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = actions.onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.ink)
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
             }
-            Text("Review", style = t.title, color = c.ink, modifier = Modifier.weight(1f))
+            Text(stringResource(R.string.review_title), style = t.title, color = c.ink, modifier = Modifier.weight(1f))
             if (session != null && !session.done) {
                 Text(
-                    "${session.position} of ${session.total}",
+                    stringResource(R.string.review_progress, session.position, session.total),
                     style = t.label,
                     color = c.inkMuted,
                     modifier = Modifier
                         .padding(end = Spacing.x2)
-                        .semantics { contentDescription = "Card ${session.position} of ${session.total}" },
+                        .semantics { contentDescription = cardLabel },
                 )
             }
         }
         when {
-            session == null -> Text("Loading…", style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
-            session.total == 0 -> Text("Nothing due today", style = t.reading, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x8))
+            session == null -> Text(stringResource(R.string.common_loading), style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
+            session.total == 0 -> Text(stringResource(R.string.notebook_nothing_due), style = t.reading, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x8))
             session.done -> Summary(session, actions.onBack)
             else -> CardFlow(session, actions)
         }
@@ -103,6 +106,8 @@ private fun CardFlow(session: ReviewSession, actions: ReviewActions) {
     val t = Monet.type
     val entry = session.current ?: return
     val a = entry.annotation
+    val hiddenDesc = stringResource(R.string.review_card_desc, a.text)
+    val noTranslation = stringResource(R.string.notebook_no_translation)
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(Spacing.x4)) {
         Column(
             Modifier
@@ -110,27 +115,27 @@ private fun CardFlow(session: ReviewSession, actions: ReviewActions) {
                 .fillMaxWidth()
                 .border(1.dp, c.hairline, RoundedCornerShape(Radius.md))
                 .background(c.surface, RoundedCornerShape(Radius.md))
-                .clickable(enabled = !session.revealed, onClickLabel = "Show the meaning", onClick = actions.onReveal)
-                .semantics { if (!session.revealed) contentDescription = "${a.text}. Tap to show the meaning" }
+                .clickable(enabled = !session.revealed, onClickLabel = stringResource(R.string.review_show_meaning_label), onClick = actions.onReveal)
+                .semantics { if (!session.revealed) contentDescription = hiddenDesc }
                 .verticalScroll(rememberScrollState())
                 .padding(Spacing.x4),
             verticalArrangement = Arrangement.spacedBy(Spacing.x4),
         ) {
             Text(a.text, style = t.reading, color = c.ink)
             if (session.revealed) {
-                Text(a.translation.ifEmpty { a.note ?: "No translation saved" }, style = t.reading, color = c.seal)
+                Text(a.translation.ifEmpty { a.note ?: noTranslation }, style = t.reading, color = c.seal)
                 a.expressions.forEach {
-                    Text("${it.text}: ${it.meaning}", style = t.body, color = c.inkMuted)
+                    Text(stringResource(R.string.review_expression, it.text, it.meaning), style = t.body, color = c.inkMuted)
                 }
             } else {
-                Text("Tap to show the meaning", style = t.label, color = c.inkFaint)
+                Text(stringResource(R.string.review_tap_to_show), style = t.label, color = c.inkFaint)
             }
         }
         if (session.revealed) {
             Row(Modifier.fillMaxWidth().padding(bottom = Spacing.x4), horizontalArrangement = Arrangement.spacedBy(Spacing.x2)) {
-                GradeButton("Again", "Again, see it again soon", Modifier.weight(1f)) { actions.onGrade(Grade.AGAIN) }
-                GradeButton("Good", "Good, remembered it", Modifier.weight(1f), primary = true) { actions.onGrade(Grade.GOOD) }
-                GradeButton("Easy", "Easy, remembered it well", Modifier.weight(1f)) { actions.onGrade(Grade.EASY) }
+                GradeButton(stringResource(R.string.review_again), stringResource(R.string.review_again_desc), Modifier.weight(1f)) { actions.onGrade(Grade.AGAIN) }
+                GradeButton(stringResource(R.string.review_good), stringResource(R.string.review_good_desc), Modifier.weight(1f), primary = true) { actions.onGrade(Grade.GOOD) }
+                GradeButton(stringResource(R.string.review_easy), stringResource(R.string.review_easy_desc), Modifier.weight(1f)) { actions.onGrade(Grade.EASY) }
             }
         } else {
             Button(
@@ -138,7 +143,7 @@ private fun CardFlow(session: ReviewSession, actions: ReviewActions) {
                 shape = RoundedCornerShape(Radius.sm),
                 colors = ButtonDefaults.buttonColors(containerColor = c.seal, contentColor = c.paper),
                 modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.x4),
-            ) { Text("Show meaning", style = t.label) }
+            ) { Text(stringResource(R.string.review_show_meaning), style = t.label) }
         }
     }
 }
@@ -162,9 +167,9 @@ private fun Summary(session: ReviewSession, onDone: () -> Unit) {
     val c = Monet.colors
     val t = Monet.type
     Column(Modifier.fillMaxWidth().padding(top = Spacing.x8), verticalArrangement = Arrangement.spacedBy(Spacing.x3)) {
-        Text("Done for today", style = t.title, color = c.ink)
+        Text(stringResource(R.string.review_done_title), style = t.title, color = c.ink)
         Text(
-            "${session.total} reviewed. ${session.knownCount} remembered, ${session.againCount} to see again soon.",
+            stringResource(R.string.review_done_body, session.total, session.knownCount, session.againCount),
             style = t.body,
             color = c.inkMuted,
         )
@@ -173,7 +178,7 @@ private fun Summary(session: ReviewSession, onDone: () -> Unit) {
             shape = RoundedCornerShape(Radius.sm),
             colors = ButtonDefaults.buttonColors(containerColor = c.seal, contentColor = c.paper),
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("Back to notebook", style = t.label) }
+        ) { Text(stringResource(R.string.review_back_to_notebook), style = t.label) }
     }
 }
 

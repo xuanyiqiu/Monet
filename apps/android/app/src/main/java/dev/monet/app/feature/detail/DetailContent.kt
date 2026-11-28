@@ -71,6 +71,9 @@ import dev.monet.app.ui.theme.MonetColors
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import androidx.compose.ui.res.stringResource
+import dev.monet.app.R
+import dev.monet.app.core.ui.asString
 
 class DetailActions(
     val onRetry: () -> Unit,
@@ -105,12 +108,12 @@ fun DetailContent(state: DetailUiState, actions: DetailActions, modifier: Modifi
 @Composable
 private fun ReadyBlock(state: DetailUiState.Ready, actions: DetailActions) {
     val a = state.annotation
-    Section("MEANING") {
+    Section(stringResource(R.string.detail_section_meaning)) {
         if (state.translationMissing) {
-            Text("Translation unavailable right now. The AI service is busy.", style = Monet.type.body, color = Monet.colors.inkMuted)
+            Text(stringResource(R.string.detail_translation_busy), style = Monet.type.body, color = Monet.colors.inkMuted)
             a.note?.let { Text(it, style = Monet.type.body, color = Monet.colors.inkMuted) }
             TextButton(onClick = actions.onRetry) {
-                Text("Try again", style = Monet.type.label, color = Monet.colors.seal)
+                Text(stringResource(R.string.common_try_again), style = Monet.type.label, color = Monet.colors.seal)
             }
         } else {
             Text(a.translation, style = Monet.type.reading, color = Monet.colors.ink)
@@ -119,10 +122,10 @@ private fun ReadyBlock(state: DetailUiState.Ready, actions: DetailActions) {
         ActionRow(actions, canReport = !state.translationMissing)
     }
     HorizontalDivider(color = Monet.colors.hairline)
-    Section("BREAKDOWN") { Breakdown(a, state.pinyinStyle, actions.onSpeakToken) }
+    Section(stringResource(R.string.detail_section_breakdown)) { Breakdown(a, state.pinyinStyle, actions.onSpeakToken) }
     if (a.expressions.isNotEmpty()) {
         HorizontalDivider(color = Monet.colors.hairline)
-        Section("WHY IT SAYS THAT") {
+        Section(stringResource(R.string.detail_section_why)) {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.x3)) {
                 a.expressions.forEach { ExpressionCard(it) }
             }
@@ -143,34 +146,34 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 private fun ActionRow(actions: DetailActions, canReport: Boolean) {
     val c = Monet.colors
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.x1)) {
-        ActionButton("Listen", Icons.AutoMirrored.Outlined.VolumeUp, c.seal, description = "Listen. Tap again while playing for slow") { actions.onSpeak(false) }
-        ActionButton("Slow", Icons.Outlined.SlowMotionVideo, c.ink) { actions.onSpeak(true) }
-        ActionButton("Copy", Icons.Outlined.ContentCopy, c.ink, onClick = actions.onCopy)
-        ActionButton("Share", Icons.Outlined.Share, c.ink, onClick = actions.onShare)
+        ActionButton(stringResource(R.string.detail_listen), Icons.AutoMirrored.Outlined.VolumeUp, c.seal, description = stringResource(R.string.detail_listen_desc)) { actions.onSpeak(false) }
+        ActionButton(stringResource(R.string.detail_slow), Icons.Outlined.SlowMotionVideo, c.ink) { actions.onSpeak(true) }
+        ActionButton(stringResource(R.string.detail_copy), Icons.Outlined.ContentCopy, c.ink, onClick = actions.onCopy)
+        ActionButton(stringResource(R.string.detail_share), Icons.Outlined.Share, c.ink, onClick = actions.onShare)
         ActionButton(
-            if (actions.saved) "Saved" else "Save",
+            stringResource(if (actions.saved) R.string.detail_saved else R.string.detail_save),
             if (actions.saved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
             if (actions.saved) c.seal else c.ink,
             enabled = !actions.saved,
-            description = if (actions.saved) "Saved to notebook" else "Save to notebook",
+            description = stringResource(if (actions.saved) R.string.detail_saved_desc else R.string.detail_save_desc),
             onClick = actions.onSave,
         )
         if (canReport) {
             val sent = actions.report == ReportState.Sent
             val sending = actions.report == ReportState.Sending
             ActionButton(
-                if (sent) "Reported" else if (sending) "Sending…" else "Report",
+                stringResource(if (sent) R.string.detail_reported else if (sending) R.string.detail_sending else R.string.detail_report),
                 Icons.Outlined.Flag,
                 c.ink,
                 enabled = !sent && !sending,
-                description = if (sent) "Reported as a bad translation" else "Report a bad translation",
+                description = stringResource(if (sent) R.string.detail_reported_desc else R.string.detail_report_desc),
                 onClick = actions.onReport,
             )
         }
     }
     when (val r = actions.report) {
-        ReportState.Sent -> Text("Thanks, we will take a look.", style = Monet.type.label, color = c.inkMuted)
-        is ReportState.Failed -> Text(r.message, style = Monet.type.body, color = c.ink)
+        ReportState.Sent -> Text(stringResource(R.string.detail_report_thanks), style = Monet.type.label, color = c.inkMuted)
+        is ReportState.Failed -> Text(r.message.asString(), style = Monet.type.body, color = c.ink)
         else -> Unit
     }
 }
@@ -223,9 +226,10 @@ private fun TokenCell(token: Token, lang: Lang, style: PinyinStyle, underline: U
     val ruby = rubyText(token, lang, style, c)
     val description = listOfNotNull(token.text, token.pinyin ?: token.ipa, token.gloss).joinToString(", ")
     val speakable = token.kind != TokenKind.PUNCT
+    val speakableDescription = stringResource(R.string.detail_token_speakable, description)
     Column(
         Modifier
-            .semantics(mergeDescendants = true) { contentDescription = if (speakable) "$description. Tap to hear" else description }
+            .semantics(mergeDescendants = true) { contentDescription = if (speakable) speakableDescription else description }
             .clickable(enabled = speakable) { onSpeak(token.text) }
             .padding(horizontal = Spacing.x1),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -337,15 +341,15 @@ private fun ExpressionCard(e: Expression) {
             }
             val literal = e.literal
             Text(
-                if (literal != null) "$literal → ${e.meaning}" else e.meaning,
+                if (literal != null) stringResource(R.string.detail_literal_meaning, literal, e.meaning) else e.meaning,
                 style = t.reading,
                 color = c.ink,
             )
-            DefinitionRow("Origin", e.origin)
-            DefinitionRow("Tone", e.register)
-            DefinitionRow("Equivalent", e.equivalent)
+            DefinitionRow(stringResource(R.string.detail_origin), e.origin)
+            DefinitionRow(stringResource(R.string.detail_tone), e.register)
+            DefinitionRow(stringResource(R.string.detail_equivalent), e.equivalent)
             Text(
-                if (e.source == ExpressionSource.MODEL) "likely" else "✓ dictionary",
+                stringResource(if (e.source == ExpressionSource.MODEL) R.string.detail_source_model else R.string.detail_source_dictionary),
                 style = t.label,
                 color = c.inkMuted,
             )
@@ -353,17 +357,20 @@ private fun ExpressionCard(e: Expression) {
     }
 }
 
-private fun ExpressionKind.label(): String = when (this) {
-    ExpressionKind.CHENGYU -> "chengyu"
-    ExpressionKind.IDIOM -> "idiom"
-    ExpressionKind.PROVERB -> "proverb"
-    ExpressionKind.XIEHOUYU -> "xiehouyu"
-    ExpressionKind.MEME -> "meme"
-    ExpressionKind.SLANG -> "slang"
-    ExpressionKind.WORDPLAY -> "wordplay"
-    ExpressionKind.CLASSICAL -> "classical"
-    ExpressionKind.OTHER -> "expression"
-}
+@Composable
+private fun ExpressionKind.label(): String = stringResource(
+    when (this) {
+        ExpressionKind.CHENGYU -> R.string.kind_chengyu
+        ExpressionKind.IDIOM -> R.string.kind_idiom
+        ExpressionKind.PROVERB -> R.string.kind_proverb
+        ExpressionKind.XIEHOUYU -> R.string.kind_xiehouyu
+        ExpressionKind.MEME -> R.string.kind_meme
+        ExpressionKind.SLANG -> R.string.kind_slang
+        ExpressionKind.WORDPLAY -> R.string.kind_wordplay
+        ExpressionKind.CLASSICAL -> R.string.kind_classical
+        ExpressionKind.OTHER -> R.string.kind_other
+    },
+)
 
 @Composable
 private fun DefinitionRow(label: String, value: String?) {
@@ -386,13 +393,14 @@ private fun DetailSkeleton() {
         label = "alpha",
     )
     val c = Monet.colors
+    val translatingDescription = stringResource(R.string.detail_translating_desc)
     Column(
         Modifier
             .alpha(pulse)
-            .semantics { contentDescription = "Translating" },
+            .semantics { contentDescription = translatingDescription },
         verticalArrangement = Arrangement.spacedBy(Spacing.x3),
     ) {
-        Text("Translating…", style = Monet.type.label, color = c.inkMuted)
+        Text(stringResource(R.string.common_translating), style = Monet.type.label, color = c.inkMuted)
         listOf(1f, 0.85f, 0.6f).forEach {
             Box(Modifier.fillMaxWidth(it).height(20.dp).background(c.surfaceSunken, RoundedCornerShape(Radius.xs)))
         }
@@ -408,11 +416,11 @@ private fun DetailSkeleton() {
 private fun FailedBlock(state: DetailUiState.Failed, onRetry: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
         Text(
-            if (state.offline) "Can't reach the server." else state.message,
+            state.message.asString(),
             style = Monet.type.body,
             color = Monet.colors.ink,
         )
-        TextButton(onClick = onRetry) { Text("Try again", style = Monet.type.label, color = Monet.colors.seal) }
+        TextButton(onClick = onRetry) { Text(stringResource(R.string.common_try_again), style = Monet.type.label, color = Monet.colors.seal) }
     }
 }
 

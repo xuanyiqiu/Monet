@@ -1,5 +1,7 @@
 package dev.monet.app.feature.lens.capture
 
+import dev.monet.app.R
+import dev.monet.app.core.ui.uiText
 import dev.monet.app.feature.lens.pillTop
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,7 +52,7 @@ class FollowTest {
         assertEquals(units.size, index)
         val session = ReadingSession(units, linesPerStep = 2, index = index)
         assertTrue(session.active.isEmpty())
-        assertEquals("All read", session.label)
+        assertEquals(uiText(R.string.lens_reading_all_read), session.label)
         assertTrue(session.hasPrev)
         assertFalse(session.hasNext)
     }
@@ -73,7 +75,7 @@ class FollowTest {
         assertEquals(12, session.active.size)
         assertFalse(session.hasNext)
         assertTrue(session.upcoming().isEmpty())
-        assertEquals("1–12 of 12", session.label)
+        assertEquals(uiText(R.string.lens_reading_range, 1, 12, 12), session.label)
     }
 
     @Test
