@@ -5,12 +5,13 @@ missed and writes everything in the target language. If the model fails we still
 and dictionary hits (degraded mode) instead of an error.
 """
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
 
 from monet_api.cache import Cache, cache_key
-from monet_api.llm.base import LLMError, LLMProvider
+from monet_api.llm.base import LLMError, LLMProvider, depth_scope
 from monet_api.llm.prompts import PROMPT_VERSION, SYSTEM_FULL, SYSTEM_LINES, full_payload, lines_payload
 from monet_api.nlp.langdetect import detect
 from monet_api.nlp.lexicon import Lexicon, Match, is_quantity
@@ -91,7 +92,17 @@ def _conf(v, default: float) -> float:
 
 
 class Annotator:
-    def __init__(self, lexicon: Lexicon, tokenizer: Tokenizer, llm: LLMProvider, cache: Cache) -> None:
+    def __init__(
+        self,
+        lexicon: Lexicon,
+        tokenizer: Tokenizer,
+        llm: LLMProvider,
+        cache: Cache,
+        lines_per_call: int = 10,
+        lines_concurrency: int = 3,
+    ) -> None:
+        self.lines_per_call = lines_per_call
+        self.lines_concurrency = max(1, lines_concurrency)
         self.lexicon = lexicon
         self.tokenizer = tokenizer
         self.llm = llm
@@ -127,7 +138,8 @@ class Annotator:
         if (hit := await self.cache.get(key)) is not None:
             return hit, True
         try:
-            out = await self.llm.complete_json(system, payload)
+            with depth_scope("full"):
+                out = await self.llm.complete_json(system, payload)
         except LLMError as e:
             log.warning("llm failed: %s", e)
             return None, False
@@ -324,7 +336,10 @@ class Annotator:
             cached=cached,
         )
 
-    async def annotate_lines(self, req: AnnotateLinesRequest, chunk_size: int = 20) -> AnnotateLinesResponse:
+    async def annotate_lines(
+        self, req: AnnotateLinesRequest, chunk_size: int | None = None
+    ) -> AnnotateLinesResponse:
+        chunk_size = max(1, chunk_size or self.lines_per_call)
         tgt = req.target_lang
         texts = [normalize(line.text) or line.text for line in req.lines]
         if req.source_lang == SourceLang.auto:
@@ -338,12 +353,16 @@ class Annotator:
             for t, lg in zip(texts, langs, strict=True)
         ]
 
-        outs: list[dict | None] = [await self.cache.get(k) for k in keys]
+        outs: list[dict | None] = list(await asyncio.gather(*(self.cache.get(k) for k in keys)))
         misses = [i for i, o in enumerate(outs) if o is None]
         ctx = req.context.model_dump(exclude_none=True) if req.context else {}
-        ctx["screen"] = "\n".join(texts)[:2000]
-        for c in range(0, len(misses), chunk_size):
-            chunk = misses[c : c + chunk_size]
+        chunks = [misses[c : c + chunk_size] for c in range(0, len(misses), chunk_size)]
+        if len(chunks) > 1 and "surrounding" not in ctx:
+            # a chunk only sees its own lines; give it the rest of the screen once (never twice)
+            ctx["screen"] = "\n".join(texts)[:1200]
+        gate = asyncio.Semaphore(self.lines_concurrency)
+
+        async def run_chunk(chunk: list[int]) -> None:
             payload = lines_payload(
                 [
                     {"id": str(i), "text": texts[i], "candidates": self._candidates(analyses[i])}
@@ -353,17 +372,23 @@ class Annotator:
                 tgt.value,
                 ctx,
             )
-            try:
-                out = await self.llm.complete_json(SYSTEM_LINES, payload)
-            except LLMError as e:
-                log.warning("llm failed for %d lines: %s", len(chunk), e)
-                continue
+            async with gate:
+                try:
+                    with depth_scope("fast"):
+                        out = await self.llm.complete_json(SYSTEM_LINES, payload)
+                except LLMError as e:
+                    log.warning("llm failed for %d lines: %s", len(chunk), e)
+                    return
             by_id = {str(x.get("id")): x for x in out.get("lines", []) if isinstance(x, dict)}
+            stores = []
             for i in chunk:
                 got = by_id.get(str(i))
                 if got and isinstance(got.get("translation"), str):
                     outs[i] = got
-                    await self.cache.set(keys[i], got)
+                    stores.append(self.cache.set(keys[i], got))
+            await asyncio.gather(*stores)
+
+        await asyncio.gather(*(run_chunk(c) for c in chunks))
 
         result = []
         for i, line in enumerate(req.lines):

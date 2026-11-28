@@ -35,7 +35,17 @@ class Settings(BaseSettings):
     llm_api_key: str | None = None
     llm_base_url: str | None = None  # openai_compat only, e.g. https://api.groq.com/openai/v1
     llm_timeout_s: float = 30.0
-    llm_hedge_after_s: float | None = 5.0  # start the next model in parallel if the current one is this slow
+    # Per-depth routing. "fast" = Lens lines / Select, "full" = explain sheet.
+    llm_fast_models: list[str] = Field(
+        default_factory=lambda: ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"]
+    )  # model order for fast calls; "full" uses llm_model then llm_fallback_models
+    llm_hedge_after_s: float | None = 4.0  # full: start the next model in parallel after this long
+    llm_hedge_after_fast_s: float | None = 2.5
+    llm_deadline_fast_s: float | None = 10.0  # overall per-call deadline; attempts are cancelled after it
+    llm_deadline_full_s: float | None = 20.0
+    llm_unhealthy_cooldown_s: float = 30.0  # skip a model this long after a 503 / timeout
+    llm_max_output_tokens_fast: int | None = 2048  # gemini maxOutputTokens (10 lines with expressions ~1k)
+    llm_max_output_tokens_full: int | None = 3072
     llm_temperature: float = 0.2
     llm_thinking_budget: int | None = 0  # gemini: 0 = no hidden reasoning (much faster); None = model default
 
@@ -53,7 +63,8 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = 60
     max_upload_mb: int = 25
     max_pages: int = 500
-    lines_per_llm_call: int = 20
+    lines_per_llm_call: int = 10
+    lines_llm_concurrency: int = 3  # LLM chunks of one lines request in flight at once
 
     cors_origins: list[str] = Field(default_factory=list)
 

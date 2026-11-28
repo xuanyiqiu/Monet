@@ -18,7 +18,7 @@ import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
 
-from monet_api.llm.base import LLMError, LLMProvider, LLMRateLimited
+from monet_api.llm.base import LLMError, LLMProvider, LLMRateLimited, LLMUnavailable
 
 request_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_id", default=None)
 access_log = logging.getLogger("monet.access")
@@ -230,6 +230,9 @@ class InstrumentedProvider:
             return await self.inner.complete_json(system, user)
         except LLMRateLimited:
             outcome = "rate_limited"
+            raise
+        except LLMUnavailable:
+            outcome = "unavailable"
             raise
         except LLMError:
             outcome = "error"
