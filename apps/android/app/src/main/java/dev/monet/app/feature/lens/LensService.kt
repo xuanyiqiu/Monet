@@ -71,6 +71,7 @@ class LensService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        (application as dev.monet.app.MonetApp).container.prewarmer.prewarm()
         val channel = NotificationChannel(CHANNEL_ID, "Lens", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
