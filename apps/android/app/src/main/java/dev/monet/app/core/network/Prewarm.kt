@@ -27,7 +27,7 @@ class Throttle(private val intervalMs: Long, private val clock: () -> Long) {
 class ServerPrewarmer(
     private val api: MonetApi,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    clock: () -> Long = System::currentTimeMillis,
+    clock: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     private val throttle = Throttle(PREWARM_INTERVAL_MS, clock)
 

@@ -21,6 +21,13 @@ class ChromeTest {
     }
 
     @Test
+    fun `url embedded in prose is kept`() {
+        assertFalse(looksLikeUrl("这是正文，请打开 https://example.com 查看详情"))
+        assertFalse(isChromeLine(line("这是正文，请打开 https://example.com 查看详情", 900), band))
+        assertTrue(isChromeLine(line("example.com/path", 900), band))
+    }
+
+    @Test
     fun `url bar is dropped anywhere`() {
         assertTrue(isChromeLine(line("10.0.2.2:8766/zh.html", 80), band))
         assertTrue(isChromeLine(line("https://example.com/x", 900), band))
