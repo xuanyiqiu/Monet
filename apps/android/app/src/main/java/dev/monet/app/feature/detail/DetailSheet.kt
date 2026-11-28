@@ -14,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -30,7 +31,13 @@ import dev.monet.app.ui.theme.Radius
 /** Bottom sheet that explains [text]. State is keyed by text so a new selection restarts loading. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailSheet(text: String, onDismiss: () -> Unit, provided: Annotation? = null) {
+fun DetailSheet(
+    text: String,
+    onDismiss: () -> Unit,
+    provided: Annotation? = null,
+    /** Reports a freshly fetched explanation (not one passed in via [provided]). */
+    onLoaded: (Annotation) -> Unit = {},
+) {
     val context = LocalContext.current
     val container = (context.applicationContext as MonetApp).container
     val viewModel: DetailViewModel = viewModel(
@@ -41,6 +48,11 @@ fun DetailSheet(text: String, onDismiss: () -> Unit, provided: Annotation? = nul
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
     val extras by viewModel.extras.collectAsStateWithLifecycle()
+
+    val currentOnLoaded by rememberUpdatedState(onLoaded)
+    LaunchedEffect(state) {
+        (state as? DetailUiState.Ready)?.let { if (provided == null) currentOnLoaded(it.annotation) }
+    }
 
     val speaker = remember { Speaker(context) }
     DisposableEffect(speaker) { onDispose { speaker.shutdown() } }

@@ -37,6 +37,21 @@ class MainViewModel : ViewModel() {
     /** Set when the sheet shows a stored explanation (from the notebook) instead of fetching one. */
     val sheetAnnotation: StateFlow<Annotation?> = _sheetAnnotation.asStateFlow()
 
+    private val _lastResult = MutableStateFlow<Annotation?>(null)
+
+    /** The latest explanation that finished loading from Home or a share; Home shows it as a card. */
+    val lastResult: StateFlow<Annotation?> = _lastResult.asStateFlow()
+
+    /** Called by the sheet when a freshly fetched explanation is ready. Failures never reach here. */
+    fun rememberResult(annotation: Annotation) {
+        _lastResult.value = annotation
+    }
+
+    /** Reopens the stored last result in the sheet without a network call. */
+    fun openLastResult() {
+        _lastResult.value?.let(::explainSaved)
+    }
+
     fun explain(raw: CharSequence?) {
         normalizeIncoming(raw)?.let {
             _sheetAnnotation.value = null
