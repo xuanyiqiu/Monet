@@ -388,7 +388,7 @@ def _mixed_settings(**kw):
         llm_model="g1",
         llm_fallback_models=["g2", "openai_compat:ds"],
         llm_fast_models=["g2", "openai_compat:ds"],
-        llm_compat_base_url="http://compat/v1",
+        llm_compat_base_url="https://compat/v1",
         llm_compat_api_key="C",
         _env_file=None,
     )
@@ -503,3 +503,25 @@ async def test_a20_compat_fail_fast_in_chain_but_retries_standalone(monkeypatch)
     with pytest.raises(LLMUnavailable):
         await _compat(handler).complete_json("s", "{}")
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("url", "kept"),
+    [
+        ("https://api.deepseek.com/v1", True),
+        ("http://localhost:8000/v1", True),
+        ("http://127.0.0.1:8000/v1", True),
+        ("http://10.0.2.2:8000/v1", True),
+        ("http://api.deepseek.com/v1", False),
+        ("ftp://x/v1", False),
+        ("api.deepseek.com/v1", False),
+    ],
+)
+def test_a20_compat_base_url_must_be_https_or_local(url, kept, caplog):
+    from monet_api.llm.factory import build_provider
+
+    with caplog.at_level("WARNING"):
+        chain = build_provider(_mixed_settings(llm_compat_base_url=url))
+    assert (len(chain.providers) == 3) is kept
+    assert sum("skipped" in r.message for r in caplog.records) == (0 if kept else 1)
+    assert "C" not in [r.getMessage() for r in caplog.records]

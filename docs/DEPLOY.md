@@ -4,7 +4,7 @@ The API is one container (`services/api/Dockerfile`, ~520 MB, full 成语 lexico
 
 ## Option A: Google Cloud Run (recommended)
 ```bash
-gcloud run deploy monet-api --source services/api --region europe-west1 \
+gcloud run deploy monet --source services/api --region europe-west1 \
   --allow-unauthenticated --memory 1Gi --max-instances 2 --min-instances 0 \
   --set-env-vars MONET_ENV=prod,MONET_AUTH_MODE=supabase,MONET_LLM_PROVIDER=gemini \
   --set-secrets MONET_LLM_API_KEY=gemini-key:latest,MONET_SUPABASE_JWT_SECRET=supabase-jwt:latest,MONET_DATABASE_URL=db-url:latest

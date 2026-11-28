@@ -1,4 +1,5 @@
 import logging
+from urllib.parse import urlsplit
 
 from monet_api.config import Settings
 from monet_api.llm.base import LLMProvider
@@ -10,6 +11,7 @@ from monet_api.observability import InstrumentedProvider, Metrics
 
 log = logging.getLogger(__name__)
 _KNOWN = ("gemini", "openai_compat")
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "10.0.2.2")
 
 
 def parse_model_entry(raw: str, default_provider: str) -> tuple[str, str]:
@@ -21,7 +23,9 @@ def parse_model_entry(raw: str, default_provider: str) -> tuple[str, str]:
 
 
 def _compat_ready(s: Settings) -> bool:
-    return bool(s.llm_compat_api_key and s.llm_compat_base_url)
+    url = urlsplit(s.llm_compat_base_url or "")
+    safe = url.scheme == "https" or (url.scheme == "http" and url.hostname in _LOCAL_HOSTS)
+    return bool(s.llm_compat_api_key and url.hostname and safe)
 
 
 def build_provider(s: Settings, metrics: Metrics | None = None) -> LLMProvider:
@@ -45,7 +49,9 @@ def build_provider(s: Settings, metrics: Metrics | None = None) -> LLMProvider:
                     log.warning(
                         "llm entries for provider %r are skipped: %s",
                         prov,
-                        "unknown provider" if prov not in _KNOWN else "MONET_LLM_COMPAT_* is not configured",
+                        "unknown provider"
+                        if prov not in _KNOWN
+                        else "MONET_LLM_COMPAT_* is not configured (key and https base URL needed)",
                     )
                 return None
             return f"{prov}/{model}"
