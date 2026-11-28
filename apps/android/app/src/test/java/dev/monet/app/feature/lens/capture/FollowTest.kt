@@ -116,26 +116,4 @@ class FollowTest {
         assertTrue(isReadable("3.今天天气不错"))
         assertTrue(isReadable("Sr.Gómez"))
     }
-
-    @Test
-    fun `chip text follows the source line height within readable bounds`() {
-        // 55px lines at density 2.625: 55 * 0.55 / 2.625 = 11.5sp, raised to the 12sp minimum.
-        assertEquals(12f * 2.625f, chipTextSizePx(55f, 2.625f, 1f), 0.01f)
-        assertEquals(20f * 2f, chipTextSizePx(72.8f, 2f, 1f), 0.1f)
-        assertEquals(28f * 2f, chipTextSizePx(400f, 2f, 1f), 0.01f)
-        // The user's chip size preference scales it, still inside the bounds.
-        assertEquals(20f * 2f * 1.25f, chipTextSizePx(72.8f, 2f, 1f, textScale = 1.25f), 0.1f)
-    }
-
-    @Test
-    fun `a chip is as wide as its source unless the translation needs more room`() {
-        assertEquals(600, chipWidthPx(sourceWidthPx = 600, textWidthPx = 300f, lineCount = 1, paddingPx = 20, maxWidthPx = 1000))
-        assertEquals(884, chipWidthPx(sourceWidthPx = 600, textWidthPx = 800f, lineCount = 1, paddingPx = 20, maxWidthPx = 1000))
-        // Never past the screen edge: the text wraps instead.
-        assertEquals(1000, chipWidthPx(sourceWidthPx = 600, textWidthPx = 2000f, lineCount = 1, paddingPx = 20, maxWidthPx = 1000))
-        // A three-line block has three lines to spread the translation over.
-        assertEquals(600, chipWidthPx(sourceWidthPx = 600, textWidthPx = 1500f, lineCount = 3, paddingPx = 20, maxWidthPx = 1000))
-        // A source already wider than the room to the edge keeps its own width.
-        assertEquals(900, chipWidthPx(sourceWidthPx = 900, textWidthPx = 2000f, lineCount = 1, paddingPx = 20, maxWidthPx = 700))
-    }
 }

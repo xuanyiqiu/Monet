@@ -9,7 +9,7 @@ data class ReadingUnit(
     val id: String,
     val text: String,
     val bounds: SelRect,
-    /** Number of OCR lines in the block; used to size the translation chip text. */
+    /** Number of OCR lines in the block. */
     val lineCount: Int,
 )
 
@@ -53,7 +53,7 @@ data class ReadingSession(
         }
 }
 
-// ---- Color helpers for chips that blend into the page ---------------------------------------
+// ---- Contrast helpers ------------------------------------------------------------------------
 
 private fun channel(c: Int, shift: Int): Double {
     val v = ((c shr shift) and 0xFF) / 255.0
@@ -73,44 +73,12 @@ fun contrastRatio(a: Int, b: Int): Double {
 const val INK_LIGHT_THEME = 0xFF1B1A17.toInt()
 const val PAPER_LIGHT_THEME = 0xFFF7F4EE.toInt()
 
-/** Chip text color: ink or paper, whichever contrasts more with the sampled background. */
-fun pickTextColor(background: Int, ink: Int = INK_LIGHT_THEME, paper: Int = PAPER_LIGHT_THEME): Int =
-    if (contrastRatio(background, ink) >= contrastRatio(background, paper)) ink else paper
-
-/** Per-channel median, so a stray anti-aliased pixel or an icon does not tint the whole chip. */
-fun medianArgb(pixels: IntArray): Int {
-    if (pixels.isEmpty()) return PAPER_LIGHT_THEME
-    fun med(shift: Int): Int = pixels.map { (it shr shift) and 0xFF }.sorted()[pixels.size / 2]
-    return (0xFF shl 24) or (med(16) shl 16) or (med(8) shl 8) or med(0)
-}
-
-/**
- * Samples the pixels on the border of [rect] (just outside the text, where the page background is)
- * through [pixelAt], clamped to the frame. Step keeps the sample count small on big blocks.
- */
-fun borderPixels(width: Int, height: Int, rect: SelRect, pad: Int = 2, step: Int = 4, pixelAt: (Int, Int) -> Int): IntArray {
-    val l = (rect.left - pad).coerceIn(0, width - 1)
-    val r = (rect.right + pad).coerceIn(0, width - 1)
-    val t = (rect.top - pad).coerceIn(0, height - 1)
-    val b = (rect.bottom + pad).coerceIn(0, height - 1)
-    val out = ArrayList<Int>()
-    var x = l
-    while (x <= r) {
-        out += pixelAt(x, t); out += pixelAt(x, b); x += step
-    }
-    var y = t
-    while (y <= b) {
-        out += pixelAt(l, y); out += pixelAt(r, y); y += step
-    }
-    return out.toIntArray()
-}
-
 // ---- Following a page that scrolls ----------------------------------------------------------
 
 /** "All" in the lines-per-step setting: one step covers everything on screen. */
 const val LINES_ALL = 1_000
 
-/** Text reduced to what survives OCR jitter between two captures of the same line. */
+/** Text reduced to what survives OCR jitter between two captures of the same line (also the translation cache key). */
 fun matchKey(text: String): String = text.filter { it.isLetterOrDigit() }.lowercase()
 
 /** Remembers what the user has already read, so a re-read after a scroll can skip it. */
@@ -154,7 +122,7 @@ fun excludeRegions(lines: List<ScreenLine>, regions: List<SelRect>): List<Screen
         regions.any { r -> line.left < r.right && line.right > r.left && line.top < r.bottom && line.bottom > r.top }
     }
 
-// ---- What is worth reading, and how big its chip is -----------------------------------------
+// ---- What is worth reading -----------------------------------------
 
 private val URL_LIKE = Regex("""^(https?://)?[\w.-]+(:\d+)?(/\S*)?$""")
 
@@ -167,21 +135,4 @@ fun isReadable(text: String): Boolean {
     if (trimmed.count { it.isLetter() } < 2) return false
     if (!trimmed.contains(' ') && trimmed.contains('.') && URL_LIKE.matches(trimmed) && trimmed.all { it.code < 0x2E80 }) return false
     return true
-}
-
-/** Chip text size in pixels: it follows the source line height, bounded so it stays readable (12-28sp). */
-fun chipTextSizePx(lineHeightPx: Float, density: Float, fontScale: Float, textScale: Float = 1f): Float {
-    val scaled = density * fontScale
-    val sp = (lineHeightPx * 0.55f * textScale / scaled).coerceIn(12f, 28f)
-    return sp * scaled
-}
-
-/**
- * Width of a chip window: at least the source box, widened toward the screen edge when the
- * translation is longer. [textWidthPx] is the translation measured on one line; a block of
- * [lineCount] source lines has that many lines to spread it over.
- */
-fun chipWidthPx(sourceWidthPx: Int, textWidthPx: Float, lineCount: Int, paddingPx: Int, maxWidthPx: Int): Int {
-    val needed = (textWidthPx * 1.08f / lineCount.coerceAtLeast(1)).toInt() + paddingPx
-    return max(sourceWidthPx, needed).coerceAtMost(max(sourceWidthPx, maxWidthPx))
 }

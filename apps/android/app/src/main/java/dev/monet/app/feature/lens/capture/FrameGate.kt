@@ -30,6 +30,9 @@ class FrameGate(
     private var movingSince = 0L
     private var lastMotionAt = 0L
 
+    /** True from [Event.MOVING] until [onTick] reports the page settled or restless: the only time a timer is needed. */
+    val isMoving: Boolean @Synchronized get() = moving
+
     /** The Lens changed its own overlays at [nowMs]; do not mistake that for the page changing. */
     @Synchronized
     fun ownChange(nowMs: Long) {

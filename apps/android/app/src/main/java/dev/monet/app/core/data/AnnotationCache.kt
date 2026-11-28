@@ -1,10 +1,13 @@
 package dev.monet.app.core.data
 
+import dev.monet.app.core.network.AnnotateLinesRequest
+import dev.monet.app.core.network.AnnotateLinesResponse
 import dev.monet.app.core.network.AnnotateRequest
 import dev.monet.app.core.network.Annotation
 import dev.monet.app.core.network.ApiException
 import dev.monet.app.core.network.Depth
 import dev.monet.app.core.network.Lang
+import dev.monet.app.core.network.LineAnnotation
 import dev.monet.app.core.network.MonetApi
 import dev.monet.app.core.network.MonetJson
 import java.io.File
@@ -72,7 +75,7 @@ fun cacheKey(text: String, target: Lang, depth: Depth): String {
 }
 
 /**
- * Puts [cache] in front of [delegate] for `annotate`: a fresh entry answers without a request, and
+ * Puts [cache] in front of [delegate] for `annotate` and `annotateLines`: a fresh entry answers without a request, and
  * a stale one still answers when the server cannot be reached or has no translation to give.
  */
 class CachingMonetApi(
@@ -93,4 +96,69 @@ class CachingMonetApi(
         cache.put(request.text, fresh)
         return fresh
     }
+
+    /**
+     * Per-line caching: lines with a fresh entry (fast depth, same target) are answered locally and
+     * only the misses go to the server, in one request. The answer keeps the request's order and ids.
+     */
+    override suspend fun annotateLines(request: AnnotateLinesRequest): AnnotateLinesResponse {
+        val target = request.targetLang
+        val lines = request.lines
+        val answers = arrayOfNulls<LineAnnotation>(lines.size)
+        val stale = arrayOfNulls<LineAnnotation>(lines.size)
+        lines.forEachIndexed { i, line ->
+            val hit = cache.get(normalizeLineText(line.text), target, Depth.FAST) ?: return@forEachIndexed
+            val answer = hit.annotation.toLine(line.id, line.text)
+            if (hit.ageMs <= freshForMs) answers[i] = answer else stale[i] = answer
+        }
+        val missing = lines.indices.filter { answers[it] == null }
+        if (missing.isEmpty()) return AnnotateLinesResponse(target, answers.map { it!! })
+
+        val fresh = try {
+            delegate.annotateLines(request.copy(lines = missing.map { lines[it] }))
+        } catch (e: ApiException) {
+            // Offline: whatever stale entries we have beat nothing, but a line with neither is an error.
+            if (missing.any { stale[it] == null }) throw e
+            missing.forEach { answers[it] = stale[it] }
+            return AnnotateLinesResponse(target, answers.map { it!! })
+        }
+        val byId = fresh.lines.associateBy { it.id }
+        missing.forEach { i ->
+            val line = lines[i]
+            val got = byId[line.id]
+            if (got != null && got.translation.isNotEmpty()) {
+                cache.put(normalizeLineText(line.text), got.toAnnotation(target))
+                answers[i] = got
+            } else {
+                // No translation from the server: an old one is better than a gap.
+                answers[i] = stale[i] ?: got
+            }
+        }
+        return AnnotateLinesResponse(fresh.targetLang, answers.filterNotNull())
+    }
 }
+
+/** Whitespace-insensitive form of a line, so OCR spacing jitter shares one cache entry. */
+fun normalizeLineText(text: String): String = text.trim().replace(Regex("\\s+"), " ")
+
+private fun LineAnnotation.toAnnotation(target: Lang) = Annotation(
+    id = id,
+    text = text,
+    sourceLang = sourceLang,
+    targetLang = target,
+    depth = Depth.FAST,
+    translation = translation,
+    tokens = tokens,
+    expressions = expressions,
+    note = null,
+    cached = false,
+)
+
+private fun Annotation.toLine(id: String, text: String) = LineAnnotation(
+    id = id,
+    text = text,
+    sourceLang = sourceLang,
+    translation = translation,
+    tokens = tokens,
+    expressions = expressions,
+)

@@ -18,11 +18,21 @@ import android.view.Display
 import java.nio.ByteBuffer
 
 /**
+ * When true the screen is only mirrored while a read or a selection needs it; the bubble alone costs
+ * nothing. Set to false to keep the display attached for the whole session (the previous behavior).
+ */
+internal const val DETACH_WHEN_IDLE = true
+
+/**
  * Holds one MediaProjection and one VirtualDisplay for the life of the lens.
  *
  * Android 14 forbids creating a second VirtualDisplay from the same projection, so the display is
  * long-lived and frames are pulled from an [ImageReader]. A static screen produces no new frames,
  * so the newest image is kept open: [grabFrame] always has something to return.
+ *
+ * The display is mirrored at [size] (about 720 px wide), not at the real screen size; callers get
+ * frames of that size and map boxes back with [CaptureSize.toScreen]. While nobody holds the capture
+ * ([setActive]) the display's surface is detached, so the system stops producing frames.
  *
  * @param onStopped called on the main thread when Android ends the projection (the user stopped
  *   sharing from the status bar, or the device was locked). The capturer is useless after that.
@@ -49,10 +59,13 @@ class ScreenCapturer(
     /** Called on a background thread with the signature of every new frame (see [FrameGate]). */
     @Volatile var onFrame: ((ByteArray) -> Unit)? = null
 
-    var width: Int
+    /** Size of the frames [grabFrame] returns, and the real display they stand for. */
+    @Volatile var size: CaptureSize
         private set
-    var height: Int
-        private set
+
+    private val holders = HashSet<String>()
+    private var attached = true
+    private var detachAllowed = DETACH_WHEN_IDLE
 
     init {
         val manager = appContext.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -66,20 +79,57 @@ class ScreenCapturer(
             },
             mainHandler,
         )
-        val (w, h) = realDisplaySize(appContext)
-        width = w
-        height = h
-        reader = newReader(w, h)
+        val (screenW, screenH) = realDisplaySize(appContext)
+        val captureSize = captureSizeFor(screenW, screenH)
+        size = captureSize
+        reader = newReader(captureSize.width, captureSize.height)
         display = projection.createVirtualDisplay(
             "monet-lens",
-            w,
-            h,
-            appContext.resources.displayMetrics.densityDpi,
+            captureSize.width,
+            captureSize.height,
+            captureSize.densityDpi(appContext.resources.displayMetrics.densityDpi),
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             reader.surface,
             null,
             mainHandler,
         )
+        // Nothing is reading yet: stop mirroring until a read or a selection asks for frames.
+        syncAttachment()
+    }
+
+    /**
+     * A read or selection ([key]) needs frames, or no longer does. Mirroring runs while anyone
+     * holds the capture; the first frame after attaching is fresh, so [grabFrame] returns null until it arrives.
+     */
+    fun setActive(key: String, active: Boolean) {
+        synchronized(lock) {
+            if (active) holders.add(key) else holders.remove(key)
+            syncAttachment()
+        }
+    }
+
+    /** True when frames are flowing (always true with idle detaching off or after [keepAttached]). */
+    val isAttached: Boolean get() = synchronized(lock) { attached }
+
+    /** The device did not deliver a frame after re-attaching: stay attached for good. */
+    fun keepAttached() {
+        synchronized(lock) {
+            detachAllowed = false
+            syncAttachment()
+        }
+    }
+
+    private fun syncAttachment() {
+        if (released) return
+        val want = !detachAllowed || holders.isNotEmpty()
+        if (want == attached) return
+        attached = want
+        if (want) {
+            // Only frames produced from now on count.
+            latest?.close()
+            latest = null
+        }
+        runCatching { display.surface = if (want) reader.surface else null }
     }
 
     // Three images: the one kept as [latest] plus the two acquireLatestImage needs to drop stale ones.
@@ -125,7 +175,7 @@ class ScreenCapturer(
         return out
     }
 
-    /** A copy of the newest frame, or null before the display has produced one. */
+    /** A copy of the newest frame (at [size]), or null before the display has produced one. Safe to call off the main thread. */
     fun grabFrame(): Bitmap? = synchronized(lock) {
         val image = latest ?: return null
         val plane = image.planes[0]
@@ -152,17 +202,17 @@ class ScreenCapturer(
 
     /** Follows a rotation or a display size change. Returns true when the size changed. */
     fun resizeToDisplay(): Boolean {
-        val (w, h) = realDisplaySize(appContext)
+        val (screenW, screenH) = realDisplaySize(appContext)
+        val next = captureSizeFor(screenW, screenH)
         synchronized(lock) {
-            if (released || (w == width && h == height)) return false
+            if (released || next == size) return false
             val old = reader
             latest?.close()
             latest = null
-            width = w
-            height = h
-            reader = newReader(w, h)
-            display.resize(w, h, appContext.resources.displayMetrics.densityDpi)
-            display.surface = reader.surface
+            size = next
+            reader = newReader(next.width, next.height)
+            display.resize(next.width, next.height, next.densityDpi(appContext.resources.displayMetrics.densityDpi))
+            display.surface = if (attached) reader.surface else null
             old.close()
         }
         return true
