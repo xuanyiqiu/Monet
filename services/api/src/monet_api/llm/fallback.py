@@ -58,6 +58,10 @@ class FallbackProvider:
         self._clock = clock
         self._cooldown: dict[int, float] = {}
 
+    def _cool(self, p: LLMProvider, seconds: float) -> None:
+        """Start a cool-down; never shorten one that is already running."""
+        self._cooldown[id(p)] = max(self._cooldown.get(id(p), 0.0), self._clock() + seconds)
+
     def _ready(self, p: LLMProvider) -> bool:
         return self._cooldown.get(id(p), 0) <= self._clock()
 
@@ -166,7 +170,7 @@ class FallbackProvider:
                 if not done:
                     if t_end is not None and loop.time() >= t_end:
                         for task in pending:  # hung models: stop sending them traffic for a while
-                            self._cooldown[id(owner[task])] = self._clock() + self.unhealthy_cooldown_s
+                            self._cool(owner[task], self.unhealthy_cooldown_s)
                             log.warning("provider %s deadline exceeded", owner[task].model)
                         errors.append(f"deadline of {deadline_s:g}s exceeded")
                         raise LLMError("all providers failed: " + " | ".join(e[:120] for e in errors))
@@ -196,7 +200,7 @@ class FallbackProvider:
                     try:
                         return task.result()
                     except LLMRateLimited as e:
-                        self._cooldown[id(provider)] = self._clock() + e.retry_after
+                        self._cool(provider, e.retry_after)
                         log.warning(
                             "provider %s/%s rate limited for %.0fs",
                             provider.name,
@@ -205,7 +209,7 @@ class FallbackProvider:
                         )
                         errors.append(str(e))
                     except LLMUnavailable as e:
-                        self._cooldown[id(provider)] = self._clock() + self.unhealthy_cooldown_s
+                        self._cool(provider, self.unhealthy_cooldown_s)
                         log.warning(
                             "provider %s/%s unavailable (%s), skipped for %.0fs: %s",
                             provider.name,

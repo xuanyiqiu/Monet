@@ -365,3 +365,14 @@ async def test_openai_compat_keeps_backoff_retries_without_a_chain(monkeypatch):
         "http://h/v1", "k", "m", 5, 0.2, client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
     )
     assert await p.complete_json("s", "{}") == {"x": 1} and len(calls) == 3
+
+
+async def test_cooldown_is_never_shortened():
+    now = [0.0]
+    a = Stub("a", error=LLMRateLimited("q", 120))
+    chain = FallbackProvider([a, Stub("b")], clock=lambda: now[0], unhealthy_cooldown_s=30)
+    await chain.complete_json("s", "{}")  # 429: cooling until t=120
+    now[0] = 10.0
+    chain._cool(a, chain.unhealthy_cooldown_s)  # a concurrent attempt's 503 would set t=40
+    now[0] = 50.0
+    assert not chain._ready(a)
