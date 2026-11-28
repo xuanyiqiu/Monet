@@ -58,12 +58,16 @@ Legend: `[ ]` todo · `[~] (branch)` in progress · `[x]` done. Work top-down wi
 
 - [x] F-21 Fix the timing race in `SettingsRepositoryTest` (fails on a fresh checkout: two DataStores on one file). AC: green on 4 runs in a row. Spec: `docs/tasks/F-21.md`.
 
-### Round 3: user feedback after v0.2.0 (Sonnet agents, CodeRabbit review, mobile-mcp checks)
-- [~] (fix/f22-home-scroll-last-result) F-22 Home: the screen scrolls (Lens section was unreachable on a phone) and a "Last result" card keeps the latest explanation; tap reopens it without a new request. AC: ViewModel unit tests; emulator check.
-- [ ] F-23 Lens performance: the phone slows down a lot while the Lens runs. Audit first, then fix the hot spots (capture size, frame diff, OCR frequency, duplicate requests, overlay redraws). AC: measured before/after on the emulator (CPU %, frame time).
-- [ ] F-24 Lens overlay redesign: highlight the original text in place and show the translation/explanation in a short, semi-transparent, high-contrast card at the bottom of the screen (replaces the opaque white boxes over each line). AC: emulator screenshots light/dark; touches pass through except on the card.
+### Round 3: user feedback after v0.2.0
+- [x] F-22 Home: the screen scrolls (Lens section was unreachable on a phone) and a "Last result" card keeps the latest explanation; tap reopens it without a new request. AC: ViewModel unit tests; emulator check.
+- [~] (feat/f23-f24-lens-perf-card) F-23 Lens performance: the phone slows down a lot while the Lens runs. Audit first, then fix the hot spots (capture size, frame diff, OCR frequency, duplicate requests, overlay redraws). AC: measured before/after on the emulator (CPU %, frame time).
+- [~] (feat/f23-f24-lens-perf-card) F-24 Lens overlay redesign: highlight the original text in place and show the translation/explanation in a short, semi-transparent, high-contrast card at the bottom of the screen (replaces the opaque white boxes over each line). AC: emulator screenshots light/dark; touches pass through except on the card.
 - [ ] F-25 Explain latency (client + API): audit first, then fast-first-response, caching and request fixes. AC: measured latency before/after.
 - [ ] F-26 UX/UI polish pass over Home, Detail sheet, Notebook, Library, Settings against DESIGN_SYSTEM.
+- [~] (perf/a18-llm-routing) A-18 LLM routing latency: no backoff retries on overloaded (503) models, per-model cool-down, fast model first for `fast` depth, earlier hedging, per-call deadline, concurrent line chunks, output caps, per-attempt logs, `scripts/bench_annotate.py`. AC: routing tests; bench before/after.
+- [ ] F-27 i18n: move user-facing strings to `strings.xml` with zh/es/en (CodeRabbit flags every new literal). AC: lint check for hard-coded strings; app switches language.
+- [ ] F-28 Lens: ignore browser/system chrome (URL bar, toolbars) as reading units. AC: unit test on grouping with a toolbar line; emulator check in Chrome.
+- [ ] A-19 Explain quality/speed: trim the `full` output (glosses only for non-trivial words), measured with the golden set; needs a `PROMPT_VERSION` bump.
 
 ## Later
 - Notebook + spaced repetition, accounts sync, offline pinyin, EPUB/images, scanned-PDF OCR.
