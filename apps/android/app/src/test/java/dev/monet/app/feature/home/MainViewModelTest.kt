@@ -74,7 +74,7 @@ class MainViewModelTest {
     private fun annotation(text: String) = kotlinx.coroutines.runBlocking {
         dev.monet.app.core.network.FakeMonetApi(latencyMs = 0).annotate(
             dev.monet.app.core.network.AnnotateRequest(text = text, targetLang = dev.monet.app.core.network.Lang.EN),
-        )
+        ).copy(translation = "ok $text")
     }
 
     @Test
@@ -104,6 +104,18 @@ class MainViewModelTest {
         assertEquals(a, vm.lastResult.value)
         vm.dismiss()
         assertEquals(a, vm.lastResult.value)
+    }
+
+    @Test
+    fun `a degraded result never replaces a good last result`() {
+        val vm = MainViewModel()
+        val good = annotation("你好")
+        vm.rememberResult(good)
+        vm.rememberResult(good.copy(translation = ""))
+        assertEquals(good, vm.lastResult.value)
+        val empty = MainViewModel()
+        empty.rememberResult(good.copy(translation = "  "))
+        assertNull(empty.lastResult.value)
     }
 
     @Test

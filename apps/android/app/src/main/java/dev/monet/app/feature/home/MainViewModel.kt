@@ -3,6 +3,7 @@ package dev.monet.app.feature.home
 import androidx.lifecycle.ViewModel
 import dev.monet.app.core.auth.AuthState
 import dev.monet.app.core.network.Annotation
+import dev.monet.app.core.network.isDegraded
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,7 +52,8 @@ class MainViewModel : ViewModel() {
      * ([startedEpoch] is older than the current one), so a late result never shows to the next account.
      */
     fun rememberResult(annotation: Annotation, startedEpoch: Int) {
-        if (startedEpoch == epoch) _lastResult.value = annotation
+        // A degraded answer (no translation) never replaces a good last result.
+        if (startedEpoch == epoch && !isDegraded(annotation)) _lastResult.value = annotation
     }
 
     /** A reporter bound to the current account epoch; give it to a request when it starts. */

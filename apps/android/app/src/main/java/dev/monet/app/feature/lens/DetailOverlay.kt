@@ -82,7 +82,7 @@ internal class DetailOverlay(
             val actions = remember(state, extras) {
                 buildDetailActions(
                     host.service, voice, text, state,
-                    onRetry = detail::load, afterShare = { close() },
+                    onRetry = detail::retry, afterShare = { close() },
                     extras = extras, onSave = detail::save, onReport = detail::report,
                 )
             }

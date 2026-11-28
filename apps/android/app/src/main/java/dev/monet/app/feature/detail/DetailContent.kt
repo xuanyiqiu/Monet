@@ -107,7 +107,8 @@ private fun ReadyBlock(state: DetailUiState.Ready, actions: DetailActions) {
     val a = state.annotation
     Section("MEANING") {
         if (state.translationMissing) {
-            Text(a.note ?: "Translation unavailable right now.", style = Monet.type.body, color = Monet.colors.inkMuted)
+            Text("Translation unavailable right now. The AI service is busy.", style = Monet.type.body, color = Monet.colors.inkMuted)
+            a.note?.let { Text(it, style = Monet.type.body, color = Monet.colors.inkMuted) }
             TextButton(onClick = actions.onRetry) {
                 Text("Try again", style = Monet.type.label, color = Monet.colors.seal)
             }

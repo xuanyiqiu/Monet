@@ -9,6 +9,7 @@ import dev.monet.app.core.network.FeedbackRequest
 import dev.monet.app.core.network.Annotation
 import dev.monet.app.core.network.ApiException
 import dev.monet.app.core.network.MonetApi
+import dev.monet.app.core.network.isDegraded
 import dev.monet.app.core.settings.PinyinStyle
 import dev.monet.app.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +30,7 @@ sealed interface DetailUiState {
 
     data class Ready(val annotation: Annotation, val pinyinStyle: PinyinStyle) : DetailUiState {
         /** The model was unavailable: only dictionary data (tokens, expressions) and [Annotation.note] exist. */
-        val translationMissing: Boolean get() = annotation.translation.isEmpty()
+        val translationMissing: Boolean get() = isDegraded(annotation)
     }
 
     data class Failed(val offline: Boolean, val message: String) : DetailUiState
@@ -129,6 +130,12 @@ class DetailController(
         }
     }
 
+    /** "Try again": loads again, unless a load is already running. */
+    fun retry() {
+        if (_state.value == DetailUiState.Loading) return
+        load()
+    }
+
     fun cancel() {
         job?.cancel()
     }
@@ -150,4 +157,5 @@ class DetailViewModel(
     fun report() = controller.report()
 
     fun load() = controller.load()
+    fun retry() = controller.retry()
 }
