@@ -63,7 +63,7 @@ Legend: `[ ]` todo · `[~] (branch)` in progress · `[x]` done. Work top-down wi
 - [x] F-23 Lens performance: the phone slows down a lot while the Lens runs. Audit first, then fix the hot spots (capture size, frame diff, OCR frequency, duplicate requests, overlay redraws). AC: measured before/after on the emulator (CPU %, frame time).
 - [x] F-24 Lens overlay redesign: highlight the original text in place and show the translation/explanation in a short, semi-transparent, high-contrast card at the bottom of the screen (replaces the opaque white boxes over each line). AC: emulator screenshots light/dark; touches pass through except on the card.
 - [ ] F-25 Explain latency (client + API): audit first, then fast-first-response, caching and request fixes. AC: measured latency before/after.
-- [~] (feat/f26-ui-polish) F-26 UX/UI polish pass over Home, Detail sheet, Notebook, Library, Settings against DESIGN_SYSTEM.
+- [x] F-26 UX/UI polish pass over Home, Detail sheet, Notebook, Library, Settings against DESIGN_SYSTEM.
 - [x] A-18 LLM routing latency: no backoff retries on overloaded (503) models, per-model cool-down, fast model first for `fast` depth, earlier hedging, per-call deadline, concurrent line chunks, output caps, per-attempt logs, `scripts/bench_annotate.py`. AC: routing tests; bench before/after.
 - [x] F-27 i18n: move user-facing strings to `strings.xml` with zh/es/en (CodeRabbit flags every new literal). AC: lint check for hard-coded strings; app switches language.
 - [x] F-28 Lens: ignore browser/system chrome (URL bar, toolbars) as reading units. AC: unit test on grouping with a toolbar line; emulator check in Chrome.
