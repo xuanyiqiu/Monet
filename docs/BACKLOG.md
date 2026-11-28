@@ -58,5 +58,12 @@ Legend: `[ ]` todo · `[~] (branch)` in progress · `[x]` done. Work top-down wi
 
 - [x] F-21 Fix the timing race in `SettingsRepositoryTest` (fails on a fresh checkout: two DataStores on one file). AC: green on 4 runs in a row. Spec: `docs/tasks/F-21.md`.
 
+### Round 3: user feedback after v0.2.0 (Sonnet agents, CodeRabbit review, mobile-mcp checks)
+- [~] (fix/f22-home-scroll-last-result) F-22 Home: the screen scrolls (Lens section was unreachable on a phone) and a "Last result" card keeps the latest explanation; tap reopens it without a new request. AC: ViewModel unit tests; emulator check.
+- [ ] F-23 Lens performance: the phone slows down a lot while the Lens runs. Audit first, then fix the hot spots (capture size, frame diff, OCR frequency, duplicate requests, overlay redraws). AC: measured before/after on the emulator (CPU %, frame time).
+- [ ] F-24 Lens overlay redesign: highlight the original text in place and show the translation/explanation in a short, semi-transparent, high-contrast card at the bottom of the screen (replaces the opaque white boxes over each line). AC: emulator screenshots light/dark; touches pass through except on the card.
+- [ ] F-25 Explain latency (client + API): audit first, then fast-first-response, caching and request fixes. AC: measured latency before/after.
+- [ ] F-26 UX/UI polish pass over Home, Detail sheet, Notebook, Library, Settings against DESIGN_SYSTEM.
+
 ## Later
 - Notebook + spaced repetition, accounts sync, offline pinyin, EPUB/images, scanned-PDF OCR.
