@@ -141,4 +141,36 @@ class MainViewModelTest {
         vm.clearLastResult()
         assertNull(vm.lastResult.value)
     }
+
+    @Test
+    fun `initial signed out state does not clear the last result`() {
+        val vm = MainViewModel()
+        vm.rememberResult(annotation("你好"))
+        vm.onAuthState(dev.monet.app.core.auth.AuthState.Loading)
+        vm.onAuthState(dev.monet.app.core.auth.AuthState.SignedOut)
+        assertEquals("你好", vm.lastResult.value?.text)
+    }
+
+    @Test
+    fun `signing out clears and a replayed signed out state after recreation does not`() {
+        val vm = MainViewModel()
+        vm.onAuthState(dev.monet.app.core.auth.AuthState.SignedIn)
+        vm.rememberResult(annotation("你好"))
+        vm.onAuthState(dev.monet.app.core.auth.AuthState.SignedOut)
+        assertNull(vm.lastResult.value)
+        vm.rememberResult(annotation("再见"))
+        vm.onAuthState(dev.monet.app.core.auth.AuthState.SignedOut)
+        assertEquals("再见", vm.lastResult.value?.text)
+    }
+
+    @Test
+    fun `a request started before sign-out cannot repopulate the last result`() {
+        val vm = MainViewModel()
+        val report = vm.resultReporter()
+        vm.clearLastResult()
+        report(annotation("你好"))
+        assertNull(vm.lastResult.value)
+        vm.resultReporter()(annotation("再见"))
+        assertEquals("再见", vm.lastResult.value?.text)
+    }
 }

@@ -57,7 +57,6 @@ import dev.monet.app.feature.settings.SettingsScreen
 import dev.monet.app.feature.settings.SettingsViewModel
 import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -115,9 +114,9 @@ class MainActivity : ComponentActivity() {
         val container = container
         // Only the first launch carries the intent; after rotation the ViewModel already has the text.
         if (savedInstanceState == null) handleLaunchIntent(intent)
-        // The last result belongs to the account: drop it on sign-out (a new sign-in always follows one).
+        // The last result belongs to the account: the ViewModel drops it on a real sign-out transition.
         lifecycleScope.launch {
-            container.auth.state.distinctUntilChanged().collect { if (it == AuthState.SignedOut) viewModel.clearLastResult() }
+            container.auth.state.collect(viewModel::onAuthState)
         }
         setContent {
             val settingsViewModel: SettingsViewModel = viewModel(
@@ -173,7 +172,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                sheetText?.let { DetailSheet(text = it, onDismiss = viewModel::dismiss, provided = sheetAnnotation, onLoaded = viewModel::rememberResult) }
+                sheetText?.let { DetailSheet(text = it, onDismiss = viewModel::dismiss, provided = sheetAnnotation, onLoaded = viewModel.resultReporter()) }
                 if (showCaptureNotice) {
                     AlertDialog(
                         onDismissRequest = viewModel::dismissCaptureNotice,

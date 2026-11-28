@@ -1,6 +1,7 @@
 package dev.monet.app.feature.home
 
 import androidx.lifecycle.ViewModel
+import dev.monet.app.core.auth.AuthState
 import dev.monet.app.core.network.Annotation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,12 +44,37 @@ class MainViewModel : ViewModel() {
     val lastResult: StateFlow<Annotation?> = _lastResult.asStateFlow()
 
     /** Called by the sheet when a freshly fetched explanation is ready. Failures never reach here. */
-    fun rememberResult(annotation: Annotation) {
-        _lastResult.value = annotation
+    fun rememberResult(annotation: Annotation) = rememberResult(annotation, epoch)
+
+    /**
+     * Stores [annotation] unless the account changed since the request that produced it started
+     * ([startedEpoch] is older than the current one), so a late result never shows to the next account.
+     */
+    fun rememberResult(annotation: Annotation, startedEpoch: Int) {
+        if (startedEpoch == epoch) _lastResult.value = annotation
+    }
+
+    /** A reporter bound to the current account epoch; give it to a request when it starts. */
+    fun resultReporter(): (Annotation) -> Unit {
+        val started = epoch
+        return { rememberResult(it, started) }
+    }
+
+    private var epoch = 0
+    private var lastAuth: AuthState? = null
+
+    /**
+     * Feeds the auth state; clears the last result only on a real SignedIn to SignedOut transition.
+     * Lives here (not in the activity) so a replayed state after rotation cannot clear it.
+     */
+    fun onAuthState(state: AuthState) {
+        if (lastAuth == AuthState.SignedIn && state == AuthState.SignedOut) clearLastResult()
+        lastAuth = state
     }
 
     /** Forgets the last result, e.g. when the account signs out. */
     fun clearLastResult() {
+        epoch++
         _lastResult.value = null
     }
 
