@@ -36,6 +36,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,10 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import dev.monet.app.ui.components.EmptyState
+import dev.monet.app.ui.components.ErrorNotice
+import dev.monet.app.ui.components.ScreenTopBar
+import dev.monet.app.ui.components.SkeletonRows
 import androidx.compose.ui.res.stringResource
 import dev.monet.app.R
 import dev.monet.app.core.ui.asString
@@ -68,6 +74,7 @@ class LibraryActions(
     val onOpen: (Document) -> Unit,
     val onDelete: (Document) -> Unit,
     val onRetry: (Document) -> Unit = {},
+    val onRefresh: () -> Unit = {},
 )
 
 private val DOCUMENT_MIME_TYPES = arrayOf(
@@ -87,6 +94,7 @@ fun LibraryRoute(onBack: () -> Unit, onOpen: (String) -> Unit) {
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
     // Leaving the screen cancels this effect, which stops the polling.
     LaunchedEffect(viewModel) { viewModel.poll() }
     LaunchedEffect(state.message) {
@@ -106,6 +114,7 @@ fun LibraryRoute(onBack: () -> Unit, onOpen: (String) -> Unit) {
             onOpen = { onOpen(it.id) },
             onDelete = { viewModel.delete(it.id) },
             onRetry = viewModel::retry,
+            onRefresh = { scope.launch { viewModel.refresh() } },
         ),
     )
 }
@@ -121,18 +130,8 @@ fun LibraryScreen(state: LibraryUiState, actions: LibraryActions, modifier: Modi
             .systemBarsPadding()
             .padding(horizontal = Spacing.gutter),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = Spacing.x2),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = actions.onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
-                }
-                Text(stringResource(R.string.library_title), style = t.title, color = c.ink)
-            }
-            TextButton(onClick = actions.onAdd, enabled = !state.uploading) {
+        ScreenTopBar(stringResource(R.string.library_title), actions.onBack) {
+            TextButton(onClick = actions.onAdd, enabled = !state.uploading, modifier = Modifier.heightIn(min = 48.dp)) {
                 Icon(Icons.Outlined.Add, contentDescription = null, tint = if (state.uploading) c.inkFaint else c.seal)
                 Text(
                     stringResource(if (state.uploading) R.string.library_uploading else R.string.library_add),
@@ -143,19 +142,16 @@ fun LibraryScreen(state: LibraryUiState, actions: LibraryActions, modifier: Modi
             }
         }
 
-        state.error?.let {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = Spacing.x2),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(it.asString(), style = t.body, color = c.danger, modifier = Modifier.weight(1f))
-            }
-        }
+        state.error?.let { ErrorNotice(it.asString(), actions.onRefresh) }
 
         when {
-            !state.loaded -> Text(stringResource(R.string.common_loading), style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
-            state.items.isEmpty() -> EmptyState(actions.onAdd)
+            !state.loaded -> SkeletonRows()
+            state.items.isEmpty() && state.error == null -> EmptyState(
+                stringResource(R.string.library_empty),
+                stringResource(R.string.library_add_document),
+                actions.onAdd,
+            )
+            state.items.isEmpty() -> Unit
             else -> LazyColumn(Modifier.fillMaxSize()) {
                 items(state.items, key = { it.id }) { doc ->
                     DocumentRow(doc, actions)
@@ -163,15 +159,6 @@ fun LibraryScreen(state: LibraryUiState, actions: LibraryActions, modifier: Modi
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun EmptyState(onAdd: () -> Unit) {
-    val c = Monet.colors
-    Column(Modifier.fillMaxWidth().padding(top = Spacing.x8), verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
-        Text(stringResource(R.string.library_empty), style = Monet.type.body, color = c.inkMuted)
-        TextButton(onClick = onAdd) { Text(stringResource(R.string.library_add_document), style = Monet.type.label, color = c.seal) }
     }
 }
 

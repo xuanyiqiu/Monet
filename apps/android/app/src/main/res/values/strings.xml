@@ -261,4 +261,12 @@
         <item quantity="one">Due in %1$d day</item>
         <item quantity="other">Due in %1$d days</item>
     </plurals>
+    <string name="home_destination_documents">Documents</string>
+    <string name="home_destination_notebook">Notebook</string>
+    <string name="home_destination_lens">Lens</string>
+    <plurals name="home_notebook_due">
+        <item quantity="one">%1$d due</item>
+        <item quantity="other">%1$d due</item>
+    </plurals>
+    <string name="notebook_empty_action">Explain some text</string>
 </resources>

@@ -255,4 +255,11 @@
     <plurals name="due_in_days">
         <item quantity="other">%1$d 天后复习</item>
     </plurals>
+    <string name="home_destination_documents">文档</string>
+    <string name="home_destination_notebook">生词本</string>
+    <string name="home_destination_lens">镜头</string>
+    <plurals name="home_notebook_due">
+        <item quantity="other">%1$d 张待复习</item>
+    </plurals>
+    <string name="notebook_empty_action">解释一段文字</string>
 </resources>

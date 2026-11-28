@@ -22,6 +22,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,6 +36,7 @@ import dev.monet.app.feature.auth.LoginScreen
 import dev.monet.app.feature.auth.LoginViewModel
 import dev.monet.app.feature.detail.DetailSheet
 import dev.monet.app.feature.home.HomeScreen
+import dev.monet.app.feature.home.notebookDueCount
 import dev.monet.app.feature.home.MainViewModel
 import dev.monet.app.feature.home.Screen
 import dev.monet.app.feature.home.IncomingShare
@@ -213,6 +215,8 @@ class MainActivity : ComponentActivity() {
             Screen.Home -> {
                 val lens by LensState.state.collectAsStateWithLifecycle()
                 val lastResult by viewModel.lastResult.collectAsStateWithLifecycle()
+                val notebookEntries by container.notebook.entries.collectAsStateWithLifecycle()
+                LaunchedEffect(Unit) { container.notebook.load() }
                 HomeScreen(
                     onExplain = viewModel::explain,
                     onOpenSettings = { viewModel.open(Screen.Settings) },
@@ -222,6 +226,7 @@ class MainActivity : ComponentActivity() {
                     onToggleLens = ::toggleLens,
                     lastResult = lastResult,
                     onOpenLastResult = viewModel::openLastResult,
+                    notebookDue = notebookDueCount(notebookEntries, System.currentTimeMillis()),
                 )
             }
             Screen.Settings -> SettingsScreen(

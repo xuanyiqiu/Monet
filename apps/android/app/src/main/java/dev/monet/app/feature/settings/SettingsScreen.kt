@@ -58,6 +58,8 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import dev.monet.app.ui.components.ScreenTopBar
+import dev.monet.app.ui.components.SectionLabel
 import androidx.compose.ui.res.stringResource
 import dev.monet.app.R
 import dev.monet.app.core.ui.asString
@@ -93,16 +95,13 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(c.paper)
             .systemBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = Spacing.gutter, vertical = Spacing.x2),
-        verticalArrangement = Arrangement.spacedBy(Spacing.x6),
+            .padding(horizontal = Spacing.gutter),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = actions.onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
-            }
-            Text(stringResource(R.string.settings_title), style = t.title, color = c.ink)
-        }
+        ScreenTopBar(stringResource(R.string.settings_title), actions.onBack)
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = Spacing.x4),
+            verticalArrangement = Arrangement.spacedBy(Spacing.x6),
+        ) {
 
         Group(stringResource(R.string.settings_group_translate_into)) {
             Choices(
@@ -179,7 +178,7 @@ fun SettingsScreen(
         if (signedIn) {
             HorizontalDivider(color = c.hairline)
             Group(stringResource(R.string.settings_group_account)) {
-                TextButton(onClick = actions.onSignOut) {
+                TextButton(onClick = actions.onSignOut, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.settings_sign_out), style = t.label, color = c.seal)
                 }
             }
@@ -206,7 +205,7 @@ fun SettingsScreen(
                 CommitField(stringResource(R.string.settings_server_url), settings.apiBaseUrl, actions.onApiBaseUrl)
                 CommitField(stringResource(R.string.settings_access_token), settings.authToken, actions.onAuthToken)
             }
-            TextButton(onClick = actions.onReplayIntro) {
+            TextButton(onClick = actions.onReplayIntro, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.settings_replay_intro), style = t.label, color = c.seal)
             }
         }
@@ -215,13 +214,14 @@ fun SettingsScreen(
         Group(stringResource(R.string.settings_group_about)) {
             Text(stringResource(R.string.settings_about_version, formatVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)), style = t.body, color = c.inkMuted)
         }
+        }
     }
 }
 
 @Composable
 private fun Group(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
-        Text(title, style = Monet.type.label, color = Monet.colors.inkMuted)
+        SectionLabel(title)
         content()
     }
 }
