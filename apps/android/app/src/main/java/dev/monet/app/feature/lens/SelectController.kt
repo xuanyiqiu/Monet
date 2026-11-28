@@ -11,14 +11,20 @@ import androidx.compose.ui.unit.dp
 import dev.monet.app.core.network.AnnotateRequest
 import dev.monet.app.core.network.ApiException
 import dev.monet.app.core.network.Depth
+import dev.monet.app.feature.lens.capture.CaptureHold
+import dev.monet.app.feature.lens.capture.CaptureSize
+import dev.monet.app.feature.lens.capture.DETACH_WHEN_IDLE
 import dev.monet.app.feature.lens.capture.ScreenCapturer
 import dev.monet.app.feature.lens.capture.ScreenTextRecognizer
 import dev.monet.app.feature.lens.capture.SelRect
 import dev.monet.app.feature.lens.capture.resolveSelection
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Select mode. Freezes the screen, lets the user drag over text (or tap a block) and translates
@@ -39,6 +45,7 @@ internal class SelectController(
     private var frame: Bitmap? = null
     private var state by mutableStateOf<SelectionUiState?>(null)
     private var captureJob: Job? = null
+    private var hold: CaptureHold? = null
     private var annotateJob: Job? = null
 
     val isOpen: Boolean get() = view != null
@@ -53,28 +60,45 @@ internal class SelectController(
         captureJob = host.scope.launch {
             prepareCapture()
             setBubbleVisible(false)
-            delay(CLEAR_FRAME_MS)
-            val captured = cap.grabFrame()
-            if (captured == null) {
-                setBubbleVisible(true)
-                host.toast("Could not capture the screen.")
-                return@launch
+            // This start's own hold: a cancelled older start releases only its own.
+            val myHold = cap.acquire()
+            hold = myHold
+            try {
+                delay(CLEAR_FRAME_MS)
+                // Grabbing and recognizing are pixel work: off the main thread.
+                val captured = withContext(Dispatchers.Default) { awaitFrame(cap) }
+                if (captured == null) {
+                    if (DETACH_WHEN_IDLE) cap.keepAttached()
+                    setBubbleVisible(true)
+                    host.toast("Could not capture the screen.")
+                    return@launch
+                }
+                val lines = try {
+                    withContext(Dispatchers.Default) {
+                        val screen = cap.size
+                        CaptureSize(captured.width, captured.height, screen.screenWidth, screen.screenHeight)
+                            .toScreen(recognizer.recognize(captured))
+                    }
+                } catch (e: CancellationException) {
+                    captured.recycle()
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "OCR failed", e)
+                    emptyList()
+                }
+                if (lines.isEmpty()) {
+                    captured.recycle()
+                    setBubbleVisible(true)
+                    host.toast("No text found.")
+                    return@launch
+                }
+                frame = captured
+                state = SelectionUiState(captured.asImageBitmap(), lines)
+                show()
+            } finally {
+                // The overlay only needs the frozen bitmap, so mirroring can stop here.
+                myHold.release()
             }
-            val lines = try {
-                recognizer.recognize(captured)
-            } catch (e: Exception) {
-                Log.e(TAG, "OCR failed", e)
-                emptyList()
-            }
-            if (lines.isEmpty()) {
-                captured.recycle()
-                setBubbleVisible(true)
-                host.toast("No text found.")
-                return@launch
-            }
-            frame = captured
-            state = SelectionUiState(captured.asImageBitmap(), lines)
-            show()
         }
     }
 
@@ -122,8 +146,18 @@ internal class SelectController(
         }
     }
 
+    private suspend fun awaitFrame(cap: ScreenCapturer): Bitmap? {
+        repeat(FRAME_ATTEMPTS) {
+            cap.grabFrame()?.let { return it }
+            delay(FRAME_RETRY_MS)
+        }
+        return null
+    }
+
     fun close() {
         captureJob?.cancel()
+        hold?.release()
+        hold = null
         annotateJob?.cancel()
         val wasOpen = isOpen
         host.remove(view)
@@ -138,5 +172,7 @@ internal class SelectController(
     private companion object {
         const val TAG = "MonetLens"
         const val CLEAR_FRAME_MS = 250L
+        const val FRAME_ATTEMPTS = 14
+        const val FRAME_RETRY_MS = 100L
     }
 }

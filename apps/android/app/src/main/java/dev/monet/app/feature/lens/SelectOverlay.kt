@@ -76,9 +76,9 @@ fun SelectOverlay(state: SelectionUiState, actions: SelectActions) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     var start by remember { mutableStateOf<Offset?>(null) }
     var current by remember { mutableStateOf<Offset?>(null) }
-    // The overlay window and the frame cover the same display, but map through the ratio to be safe.
-    val scaleX = if (size.width > 0) state.frame.width.toFloat() / size.width else 1f
-    val scaleY = if (size.height > 0) state.frame.height.toFloat() / size.height else 1f
+    // Lines and gestures are both in screen pixels; the frame is only the picture, drawn stretched.
+    val scaleX = 1f
+    val scaleY = 1f
 
     Box(Modifier.fillMaxSize().onSizeChanged { size = it }) {
         Image(

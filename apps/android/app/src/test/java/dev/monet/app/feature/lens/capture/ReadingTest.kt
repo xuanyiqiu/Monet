@@ -76,35 +76,4 @@ class ReadingTest {
         assertEquals(21.0, contrastRatio(0xFF000000.toInt(), 0xFFFFFFFF.toInt()), 0.01)
         assertEquals(1.0, contrastRatio(0xFF777777.toInt(), 0xFF777777.toInt()), 0.001)
     }
-
-    @Test
-    fun `text color is whichever of ink and paper contrasts more and reaches 4_5`() {
-        val lightBg = 0xFFFFFFFF.toInt()
-        val darkBg = 0xFF111111.toInt()
-        assertEquals(INK_LIGHT_THEME, pickTextColor(lightBg))
-        assertEquals(PAPER_LIGHT_THEME, pickTextColor(darkBg))
-        assertTrue(contrastRatio(lightBg, pickTextColor(lightBg)) >= 4.5)
-        assertTrue(contrastRatio(darkBg, pickTextColor(darkBg)) >= 4.5)
-    }
-
-    @Test
-    fun `median ignores outlier pixels`() {
-        val white = 0xFFFFFFFF.toInt()
-        val red = 0xFFFF0000.toInt()
-        val pixels = intArrayOf(white, white, white, white, red)
-        assertEquals(white, medianArgb(pixels))
-        assertEquals(PAPER_LIGHT_THEME, medianArgb(intArrayOf()))
-    }
-
-    @Test
-    fun `border sampling stays inside the frame and reads only edge pixels`() {
-        val seen = mutableSetOf<Pair<Int, Int>>()
-        borderPixels(100, 100, SelRect(0, 0, 99, 99), pad = 5, step = 10) { x, y ->
-            assertTrue(x in 0..99 && y in 0..99)
-            seen += x to y
-            0
-        }
-        assertTrue(seen.isNotEmpty())
-        assertTrue(seen.all { (x, y) -> x == 0 || x == 99 || y == 0 || y == 99 })
-    }
 }

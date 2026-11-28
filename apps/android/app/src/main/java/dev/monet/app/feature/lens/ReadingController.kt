@@ -1,9 +1,7 @@
 package dev.monet.app.feature.lens
 
-import android.graphics.Bitmap
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.util.Log
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
@@ -12,39 +10,50 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import dev.monet.app.core.network.AnnotateLinesRequest
-import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.core.network.AnnotationContext
 import dev.monet.app.core.network.ApiException
+import dev.monet.app.core.network.Lang
 import dev.monet.app.core.network.LineInput
+import dev.monet.app.core.network.SourceLang
+import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.feature.detail.underlineStyle
+import dev.monet.app.feature.lens.capture.CaptureHold
+import dev.monet.app.feature.lens.capture.CaptureSize
+import dev.monet.app.feature.lens.capture.DETACH_WHEN_IDLE
 import dev.monet.app.feature.lens.capture.FrameGate
+import dev.monet.app.feature.lens.capture.INK_LIGHT_THEME
 import dev.monet.app.feature.lens.capture.ReadHistory
 import dev.monet.app.feature.lens.capture.ReadingSession
+import dev.monet.app.feature.lens.capture.RereadTracker
 import dev.monet.app.feature.lens.capture.ReadingUnit
 import dev.monet.app.feature.lens.capture.ScreenCapturer
 import dev.monet.app.feature.lens.capture.ScreenTextRecognizer
 import dev.monet.app.feature.lens.capture.SelRect
-import dev.monet.app.feature.lens.capture.borderPixels
 import dev.monet.app.feature.lens.capture.buildReadingUnits
-import dev.monet.app.feature.lens.capture.chipTextSizePx
-import dev.monet.app.feature.lens.capture.chipWidthPx
+import dev.monet.app.feature.lens.capture.cardAlpha
+import dev.monet.app.feature.lens.capture.cardAtTop
 import dev.monet.app.feature.lens.capture.excludeRegions
 import dev.monet.app.feature.lens.capture.groupIntoBlocks
 import dev.monet.app.feature.lens.capture.isReadable
-import dev.monet.app.feature.lens.capture.medianArgb
-import dev.monet.app.feature.lens.capture.pickTextColor
+import dev.monet.app.feature.lens.capture.matchKey
 import dev.monet.app.feature.lens.capture.reanchorIndex
+import dev.monet.app.ui.theme.Spacing
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Auto mode. Reads the screen into units, walks them a few at a time under the reading band, draws
- * a translation chip over each active unit, and reads again when the page scrolls ([FrameGate]),
- * re-anchoring on the first unit the user has not read yet.
+ * Auto mode. Reads the screen into units, walks them a few at a time, highlights the active ones
+ * in place and shows their translation in a card at the bottom of the screen. It reads again when
+ * the page scrolls ([FrameGate]), re-anchoring on the first unit the user has not read yet.
+ *
+ * Capture, OCR and grouping run on [Dispatchers.Default]; only window changes happen on Main.
  */
 internal class ReadingController(
     private val host: LensHost,
@@ -60,20 +69,22 @@ internal class ReadingController(
     private val onNeedCapture: () -> Unit,
 ) {
     private val gate = FrameGate()
+    private val reread = RereadTracker()
+    private var hold: CaptureHold? = null
     private val history = ReadHistory()
-    private val translations = mutableMapOf<String, ChipText>()
-    private val chipViews = mutableMapOf<String, View>()
-    private val chipParams = mutableMapOf<String, WindowManager.LayoutParams>()
-    private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.SERIF }
+    private val store = TranslationStore(host::now)
     private var bandView: View? = null
-    private var handleView: View? = null
-    private var handleParams: WindowManager.LayoutParams? = null
+    private var cardView: View? = null
+    private var cardParams: WindowManager.LayoutParams? = null
+    private var cardIsAtTop = false
+    private var cardHeightPx = 0
 
     private var ui by mutableStateOf<ReadingUiState?>(null)
-    private var chipTextScale by mutableStateOf(1f)
+    private var textScale = 1f
+    private var requestedAlpha = DEFAULT_CARD_ALPHA
+    private var lang: Pair<Lang, SourceLang>? = null
     private var hidden = false
     private var following = true
-    private var cacheLang: String? = null
     private var readJob: Job? = null
     private var tickJob: Job? = null
 
@@ -98,11 +109,10 @@ internal class ReadingController(
         tickJob?.cancel()
         tickJob = null
         capturer()?.onFrame = null
-        clearChips()
-        host.remove(bandView)
-        bandView = null
-        host.remove(handleView)
-        handleView = null
+        hold?.release()
+        hold = null
+        reread.clear()
+        removeWindows()
         ui = null
         hidden = false
         LensState.update { it.copy(reading = null) }
@@ -111,8 +121,8 @@ internal class ReadingController(
     fun step(forward: Boolean) {
         val state = ui ?: return
         ui = state.copy(session = if (forward) state.session.next() else state.session.prev())
-        (handleView ?: bandView)?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        if (hidden) setHidden(false)
+        cardView?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (hidden && !reread.pending) setHidden(false)
         publish()
         requestTranslations()
     }
@@ -126,33 +136,45 @@ internal class ReadingController(
     }
 
     fun applyChipTextScale(scale: Float) {
-        if (chipTextScale == scale) return
-        chipTextScale = scale
-        if (ui != null) publish()
+        textScale = scale
+        val state = ui ?: return
+        if (state.textScale != scale) ui = state.copy(textScale = scale)
     }
 
     fun setOverlayOpacity(percent: Int) {
-        val alpha = readScrimAlpha(percent)
+        requestedAlpha = (readScrimAlpha(percent) + 0.05f).coerceAtMost(0.95f)
         val state = ui ?: return
-        if (state.scrimAlpha == alpha) return
-        ui = state.copy(scrimAlpha = alpha)
+        val alpha = readableAlpha()
+        if (state.cardAlpha != alpha) ui = state.copy(cardAlpha = alpha)
     }
+
+    private fun readableAlpha() = cardAlpha(requestedAlpha, INK_LIGHT_THEME)
 
     /** The Lens moved or resized one of its own controls; that is not the page changing. */
     fun notifyOwnChange() = gate.ownChange(host.now())
+
+    /** Where the card is on screen, so OCR skips its text. */
+    fun cardRegion(): List<SelRect> {
+        val view = cardView ?: return emptyList()
+        if (view.visibility != View.VISIBLE || view.width == 0) return emptyList()
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return listOf(SelRect(location[0], location[1], location[0] + view.width, location[1] + view.height))
+    }
 
     /** Rotation or a display size change: every position we hold is stale. */
     fun onDisplayChanged() {
         if (!isReading) return
         readJob?.cancel()
         setHidden(true)
-        host.remove(bandView)
-        bandView = null
+        removeWindows()
         host.scope.launch {
             delay(DISPLAY_CHANGE_SETTLE_MS)
             if (isReading) read(fresh = false)
         }
     }
+
+    private class Analysis(val units: List<ReadingUnit>)
 
     private fun read(fresh: Boolean) {
         val cap = capturer()
@@ -161,6 +183,7 @@ internal class ReadingController(
             return
         }
         cap.onFrame = ::onFrame
+        if (hold == null) hold = cap.acquire()
         readJob?.cancel()
         readJob = host.scope.launch {
             val controlsMoved = prepareCapture()
@@ -168,61 +191,92 @@ internal class ReadingController(
             setHidden(true)
             // Our own windows are part of what gets captured: wait for a frame without them.
             if (controlsMoved || overlaysWereVisible) delay(CLEAR_FRAME_MS)
-            val frame = awaitFrame(cap)
-            if (frame == null) {
-                if (fresh) host.toast("Could not capture the screen.")
-                setHidden(false)
-                return@launch
-            }
+            // Window geometry is read here, on Main; the heavy part below only does pixel work.
+            val regions = ownRegions() + cardRegion()
+            val contentTop = host.statusBarPx()
+            val navBar = host.navigationBarPx()
             try {
-                val lines = excludeRegions(recognizer.recognize(frame), ownRegions())
-                if (Log.isLoggable(TAG, Log.DEBUG)) lines.forEach { Log.d(TAG, "line [${it.left},${it.top} ${it.right},${it.bottom}] ${it.text}") }
-                val contentTop = host.statusBarPx()
-                val contentBottom = frame.height - host.navigationBarPx()
-                // System bars are not page content, and neither are address bars or bare counters.
-                val units = buildReadingUnits(
-                    groupIntoBlocks(lines, pageWidth = frame.width)
-                        .filter { it.top >= contentTop && it.bottom <= contentBottom && isReadable(it.text) },
-                )
+                val analysis = withContext(Dispatchers.Default) { analyse(cap, regions, contentTop, navBar) }
+                if (analysis == null) {
+                    // A device that gives no frame after re-attaching: stop detaching for good.
+                    if (DETACH_WHEN_IDLE) cap.keepAttached()
+                    if (fresh) host.toast("Could not capture the screen.")
+                    reread.done()
+                    setHidden(false)
+                    releaseCaptureIfIdle()
+                    return@launch
+                }
+                val units = analysis.units
                 if (fresh && units.isEmpty()) {
                     host.toast("No text found.")
-                    if (isReading) stop()
+                    if (isReading) stop() else releaseCaptureIfIdle()
                     return@launch
                 }
                 val previous = ui
                 if (!fresh && previous != null) history.markFrom(previous.session)
-                val styles = units.associate { unit ->
-                    val background = medianArgb(borderPixels(frame.width, frame.height, unit.bounds) { x, y -> frame.getPixel(x, y) })
-                    unit.id to ChipStyle(background, pickTextColor(background))
-                }
-                val settings0 = host.container.settingsRepository.settings.first()
-                val linesPerStep = settings0.linesPerStep
+                val settings = host.container.settingsRepository.settings.first()
+                lang = settings.targetLang to settings.sourceLang
+                requestedAlpha = (readScrimAlpha(settings.overlayOpacity) + 0.05f).coerceAtMost(0.95f)
                 val index = if (fresh) 0 else reanchorIndex(units, history)
-                clearChips()
-                ui = ReadingUiState(ReadingSession(units, linesPerStep, index), styles, emptyMap(), readScrimAlpha(settings0.overlayOpacity))
+                ui = ReadingUiState(
+                    session = ReadingSession(units, settings.linesPerStep, index),
+                    translations = emptyMap(),
+                    cardAlpha = readableAlpha(),
+                    textScale = textScale,
+                )
+                reread.done()
                 ensureBand()
+                ensureCard()
                 setHidden(false)
                 publish()
                 requestTranslations()
-                startTicker()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Reading the screen failed", e)
                 if (fresh) host.toast("Could not read the screen.")
+                reread.done()
                 setHidden(false)
-            } finally {
-                frame.recycle()
+                releaseCaptureIfIdle()
             }
         }
     }
 
-    private suspend fun awaitFrame(cap: ScreenCapturer): Bitmap? {
+    /** Grab, recognize and group, all off the main thread. Null when no frame arrived in time. */
+    private suspend fun analyse(cap: ScreenCapturer, regions: List<SelRect>, contentTop: Int, navBar: Int): Analysis? {
+        val frame = awaitFrame(cap) ?: return null
+        try {
+            val screen = cap.size
+            val mapping = CaptureSize(frame.width, frame.height, screen.screenWidth, screen.screenHeight)
+            val lines = excludeRegions(mapping.toScreen(recognizer.recognize(frame)), regions)
+            if (Log.isLoggable(TAG, Log.DEBUG)) lines.forEach { Log.d(TAG, "line [${it.left},${it.top} ${it.right},${it.bottom}] ${it.text}") }
+            val contentBottom = screen.screenHeight - navBar
+            // System bars are not page content, and neither are address bars or bare counters.
+            val units = buildReadingUnits(
+                groupIntoBlocks(lines, pageWidth = screen.screenWidth)
+                    .filter { it.top >= contentTop && it.bottom <= contentBottom && isReadable(it.text) },
+            )
+            return Analysis(units)
+        } finally {
+            // recognize() has returned, so ML Kit is done with the bitmap.
+            frame.recycle()
+        }
+    }
+
+    private suspend fun awaitFrame(cap: ScreenCapturer): android.graphics.Bitmap? {
         repeat(FRAME_ATTEMPTS) {
             cap.grabFrame()?.let { return it }
             delay(FRAME_RETRY_MS)
         }
         return null
+    }
+
+    /** Stops mirroring the screen when nothing is reading (the select mode has its own hold). */
+    private fun releaseCaptureIfIdle() {
+        if (ui == null) {
+            hold?.release()
+            hold = null
+        }
     }
 
     // ---- Following the page ----------------------------------------------------------------
@@ -235,27 +289,31 @@ internal class ReadingController(
 
     private fun onMoving() {
         if (paused || !following || !isReading) return
-        // The chips sit where the text used to be; take them away until the page is still again.
+        // The highlight sits where the text used to be; take it away until the page is still again.
         readJob?.cancel()
+        reread.onMoving()
         setHidden(true)
+        armSettleTimer()
     }
 
-    private fun startTicker() {
+    /** Runs only while the page is moving: polls until it settles or proves restless, then ends. */
+    private fun armSettleTimer() {
         if (tickJob?.isActive == true) return
         tickJob = host.scope.launch {
-            while (isActive) {
+            while (isActive && reread.needsTimer(gate)) {
                 delay(TICK_MS)
-                val event = gate.onTick(host.now())
-                if (paused || !following || !isReading) continue
-                when (event) {
-                    FrameGate.Event.SETTLED -> read(fresh = false)
-                    FrameGate.Event.RESTLESS -> {
-                        following = false
-                        host.toast("This screen keeps moving, so Monet stopped following it. Tap Read again for an update.")
-                        read(fresh = false)
-                    }
-                    else -> Unit
+                val event = reread.nextEvent(gate, host.now())
+                if (event == FrameGate.Event.NONE) continue
+                if (paused || !following || !isReading) {
+                    reread.clear()
+                    break
                 }
+                if (event == FrameGate.Event.RESTLESS) {
+                    following = false
+                    host.toast("This screen keeps moving, so Monet stopped following it. Tap Read again for an update.")
+                }
+                read(fresh = false)
+                break
             }
         }
     }
@@ -266,58 +324,40 @@ internal class ReadingController(
         hidden = value
         val visibility = if (value) View.GONE else View.VISIBLE
         bandView?.visibility = visibility
-        chipViews.values.forEach { it.visibility = visibility }
-        handleView?.visibility = if (value || ui?.session?.active.isNullOrEmpty()) View.GONE else View.VISIBLE
+        cardView?.visibility = visibility
     }
 
-    /** Keeps the pill (progress, enabled buttons), the chips and the handle in sync with the session. */
-    private fun publish() {
-        val state = ui
-        LensState.update {
-            it.copy(reading = state?.session?.let { s -> ReadingProgress(s.label, s.hasPrev, s.hasNext) })
-        }
-        if (state != null) {
-            ui = state.copy(
-                translations = state.session.active.associate { unit -> unit.id to (translations[unit.text] ?: ChipText.Loading) },
-            )
-        }
-        syncChips()
-        sizeChips()
-        syncHandle()
-        gate.ownChange(host.now())
-    }
-
-    private fun chipTextPx(unit: ReadingUnit): Float {
-        val metrics = host.service.resources.displayMetrics
-        val lineHeight = unit.bounds.height.toFloat() / unit.lineCount.coerceAtLeast(1)
-        return chipTextSizePx(lineHeight, metrics.density, host.service.resources.configuration.fontScale, chipTextScale)
+    private fun removeWindows() {
+        host.remove(bandView)
+        bandView = null
+        host.remove(cardView)
+        cardView = null
+        cardParams = null
+        cardHeightPx = 0
+        cardIsAtTop = false
     }
 
     /**
-     * Sets each chip window's width from its text. A window left to size itself is capped at
-     * 320dp by Android, which would cut the chip short of a full-width line.
+     * Keeps the pill, the highlight and the card in sync with the session. Windows are touched only
+     * when their content changed.
      */
-    private fun sizeChips() {
+    private fun publish() {
         val state = ui ?: return
-        val displayWidth = host.displaySize().first
-        val padding = host.px(CHIP_PADDING) + 2 * CHIP_INFLATE_PX
-        state.session.active.forEach { unit ->
-            val view = chipViews[unit.id] ?: return@forEach
-            val params = chipParams[unit.id] ?: return@forEach
-            val shown = (state.translations[unit.id] as? ChipText.Text)?.value.orEmpty()
-            measurePaint.textSize = chipTextPx(unit)
-            val width = chipWidthPx(
-                sourceWidthPx = unit.bounds.width + 2 * CHIP_INFLATE_PX,
-                textWidthPx = measurePaint.measureText(shown),
-                lineCount = unit.lineCount,
-                paddingPx = padding,
-                maxWidthPx = displayWidth - params.x,
-            )
-            if (params.width != width) {
-                params.width = width
-                host.update(view, params)
-            }
+        val progress = state.session.let { ReadingProgress(it.label, it.hasPrev, it.hasNext) }
+        LensState.update { it.copy(reading = progress) }
+        val pair = lang
+        val translations = state.session.active.associate { unit ->
+            unit.id to ((pair?.let { store.get(unit.text, it.first, it.second) }) ?: ChipText.Loading)
         }
+        var changed = false
+        if (translations != state.translations) {
+            ui = state.copy(translations = translations)
+            changed = true
+        }
+        if (placeCard()) changed = true
+        // The highlight and the card are in the next frames; that is not the page changing.
+        // While a reread is pending the page is still being followed: do not disturb the gate.
+        if (changed && !reread.pending) gate.ownChange(host.now())
     }
 
     private fun ensureBand() {
@@ -329,122 +369,119 @@ internal class ReadingController(
         raiseBubble()
     }
 
+    private fun ensureCard() {
+        if (cardView != null) return
+        val (width, height) = host.displaySize()
+        val margin = host.px(Margin)
+        val maxHeightDp = (height * CARD_MAX_HEIGHT_FRACTION / host.service.resources.displayMetrics.density).dp
+        val actions = ReadingCardActions(
+            onPrevious = { step(forward = false) },
+            onNext = { step(forward = true) },
+            onClose = { stop() },
+            onOpenDetail = onOpenDetail,
+            onRetry = ::retry,
+        )
+        lateinit var view: View
+        view = host.composeView(followAppTheme = false) {
+            ui?.let { state ->
+                ReadingCard(
+                    state = state,
+                    actions = actions,
+                    maxHeight = maxHeightDp,
+                    onHeight = { h ->
+                        if (h != cardHeightPx) {
+                            cardHeightPx = h
+                            // Not inside the layout pass that reported it.
+                            view.post { if (cardView === view && placeCard() && !reread.pending) gate.ownChange(host.now()) }
+                        }
+                    },
+                )
+            }
+        }
+        if (hidden) view.visibility = View.GONE
+        val params = host.params(
+            width - 2 * margin,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            x = margin,
+            y = host.navigationBarPx() + margin,
+            gravity = Gravity.BOTTOM or Gravity.START,
+        )
+        cardView = view
+        cardParams = params
+        cardIsAtTop = false
+        host.add(view, params)
+        raiseBubble()
+    }
+
     /**
-     * One touchable window per active unit. Touchable windows are not subject to the 0.8 opacity
-     * cap Android 12+ puts on non-touchable overlays, so the chip fully covers the source text.
+     * Puts the card at the bottom, or at the top when the highlighted text would be under it.
+     * Returns true when the window moved.
      */
-    private fun syncChips() {
-        val state = ui
-        val active = state?.session?.active.orEmpty().take(MAX_CHIPS)
-        val ids = active.map { it.id }.toSet()
-        chipViews.keys.filter { it !in ids }.forEach { id ->
-            host.remove(chipViews.remove(id))
-            chipParams.remove(id)
-        }
-        if (state == null) return
-        val scaledDensity = host.service.resources.displayMetrics.density * host.service.resources.configuration.fontScale
-        var added = false
-        active.forEach { unit ->
-            if (unit.id in chipViews) return@forEach
-            val style = state.styles[unit.id] ?: return@forEach
-            val chip = host.composeView(followAppTheme = false) {
-                ReadingChip(
-                    unit = unit,
-                    style = style,
-                    text = ui?.translations?.get(unit.id) ?: ChipText.Loading,
-                    textSizeSp = chipTextPx(unit) / scaledDensity,
-                    onClick = { onOpenDetail(unit.text) },
-                )
-            }
-            if (hidden) chip.visibility = View.GONE
-            val params = host.params(
-                unit.bounds.width + 2 * CHIP_INFLATE_PX,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                x = (unit.bounds.left - CHIP_INFLATE_PX).coerceAtLeast(0),
-                y = (unit.bounds.top - CHIP_INFLATE_PX).coerceAtLeast(0),
-            )
-            chipViews[unit.id] = chip
-            chipParams[unit.id] = params
-            host.add(chip, params)
-            added = true
-        }
-        if (added) raiseBubble()
-    }
-
-    /** The handle sits at the right edge, just under the band. */
-    private fun syncHandle() {
-        val session = ui?.session
-        val active = session?.active.orEmpty()
-        if (session == null || active.isEmpty()) {
-            handleView?.visibility = View.GONE
-            return
-        }
-        val (displayWidth, displayHeight) = host.displaySize()
-        val size = host.px(ReadingHandleSize)
-        val margin = host.px(8.dp)
-        val x = displayWidth - size - margin
-        val y = (active.maxOf { it.bounds.bottom } + margin).coerceAtMost(displayHeight - host.navigationBarPx() - size - margin)
-        val existing = handleView
-        if (existing == null) {
-            val handle = host.composeView {
-                ReadingHandle(
-                    hasNext = ui?.session?.hasNext == true,
-                    onNext = { step(forward = true) },
-                    onPrevious = { step(forward = false) },
-                )
-            }
-            val params = host.params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, x = x, y = y)
-            handleView = handle
-            handleParams = params
-            if (hidden) handle.visibility = View.GONE
-            host.add(handle, params)
-            raiseBubble()
+    private fun placeCard(): Boolean {
+        val view = cardView ?: return false
+        val params = cardParams ?: return false
+        val active = ui?.session?.active.orEmpty()
+        val (_, height) = host.displaySize()
+        val margin = host.px(Margin)
+        val navBar = host.navigationBarPx()
+        val atTop = if (active.isEmpty()) {
+            false
         } else {
-            handleParams?.let { params ->
-                params.x = x
-                params.y = y
-                host.update(existing, params)
-            }
-            existing.visibility = if (hidden) View.GONE else View.VISIBLE
+            val bounds = SelRect(active.minOf { it.bounds.left }, active.minOf { it.bounds.top }, active.maxOf { it.bounds.right }, active.maxOf { it.bounds.bottom })
+            val reserve = max(cardHeightPx, host.px(CARD_MIN_RESERVE)) + navBar + margin
+            cardAtTop(bounds, height, reserve)
         }
-    }
-
-    private fun clearChips() {
-        chipViews.values.forEach { host.remove(it) }
-        chipParams.clear()
-        chipViews.clear()
+        if (atTop == cardIsAtTop) return false
+        cardIsAtTop = atTop
+        params.gravity = (if (atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.START
+        params.y = (if (atTop) host.statusBarPx() else navBar) + margin
+        host.update(view, params)
+        return true
     }
 
     // ---- Translations ----------------------------------------------------------------------
 
-    /** One request covers the active step plus the next one, so Next is usually instant. */
-    private fun requestTranslations() {
+    /** The card's "Try again": forget what failed on screen and ask for it now. */
+    private fun retry() {
         val state = ui ?: return
+        val pair = lang ?: return
+        state.session.active.forEach { store.forget(it.text, pair.first, pair.second) }
+        publish()
+        requestTranslations()
+    }
+
+    /**
+     * One batched request for the whole page, in reading order from the active step on, so the
+     * active lines arrive first and Next is instant. Lines already loading, translated, or failed
+     * within the last 30 s are skipped.
+     */
+    private fun requestTranslations() {
+        if (ui == null) return
         host.scope.launch {
             val settings = host.container.settingsRepository.settings.first()
-            // Cached translations belong to one target language.
-            if (cacheLang != "${settings.targetLang.name}|${settings.sourceLang.name}") {
-                translations.clear()
-                cacheLang = "${settings.targetLang.name}|${settings.sourceLang.name}"
-            }
-            val wanted = (state.session.active + state.session.upcoming()).filter { unit ->
-                val cached = translations[unit.text]
-                cached == null || cached is ChipText.Unavailable
-            }.distinctBy { it.text }
+            val target = settings.targetLang
+            val source = settings.sourceLang
+            lang = target to source
+            val session = ui?.session ?: return@launch
+            val ordered = session.units.drop(session.index) + session.units.take(session.index)
+            val wanted = ordered
+                .filter { store.needsRequest(it.text, target, source) }
+                .distinctBy { matchKey(it.text) }
+                .take(MAX_LINES)
             if (wanted.isEmpty()) {
                 publish()
                 return@launch
             }
-            wanted.forEach { translations[it.text] = ChipText.Loading }
+            wanted.forEach { store.put(it.text, target, source, ChipText.Loading) }
             publish()
             try {
                 val response = host.container.api.annotateLines(
                     AnnotateLinesRequest(
                         lines = wanted.map { LineInput(it.id, it.text.take(MAX_LINE_CHARS)) },
-                        targetLang = settings.targetLang,
-                        sourceLang = settings.sourceLang,
+                        targetLang = target,
+                        sourceLang = source,
                         context = AnnotationContext(
-                            surrounding = state.session.units.joinToString(" ") { it.text }.take(MAX_CONTEXT_CHARS),
+                            surrounding = session.units.joinToString(" ") { it.text }.take(MAX_CONTEXT_CHARS),
                             app = SCREEN_OCR_HINT,
                         ),
                     ),
@@ -452,19 +489,28 @@ internal class ReadingController(
                 val byId = wanted.associateBy { it.id }
                 response.lines.forEach { line ->
                     val unit = byId[line.id] ?: return@forEach
-                    translations[unit.text] = if (line.translation.isEmpty()) {
-                        ChipText.Unavailable(null)
-                    } else {
-                        ChipText.Text(line.translation, line.expressions.firstOrNull()?.kind?.underlineStyle())
-                    }
+                    store.put(
+                        unit.text, target, source,
+                        if (line.translation.isEmpty()) {
+                            ChipText.Unavailable(null)
+                        } else {
+                            ChipText.Text(line.translation, line.expressions.firstOrNull()?.kind?.underlineStyle())
+                        },
+                    )
                 }
                 // Anything the server skipped must not stay "loading" forever.
-                wanted.forEach { if (translations[it.text] == ChipText.Loading) translations[it.text] = ChipText.Unavailable(null) }
+                wanted.forEach { if (store.get(it.text, target, source) == ChipText.Loading) store.put(it.text, target, source, ChipText.Unavailable(null)) }
+            } catch (e: CancellationException) {
+                wanted.forEach { if (store.get(it.text, target, source) == ChipText.Loading) store.forget(it.text, target, source) }
+                throw e
             } catch (e: ApiException) {
                 val note = if (e.isOffline) "Can't reach the server." else e.problem?.title
-                wanted.forEach { translations[it.text] = ChipText.Unavailable(note) }
+                wanted.forEach { store.put(it.text, target, source, ChipText.Unavailable(note)) }
+            } catch (e: Exception) {
+                Log.e(TAG, "Translating the screen failed", e)
+                wanted.forEach { store.put(it.text, target, source, ChipText.Unavailable(null)) }
             }
-            if (ui != null) publish()
+            publish()
         }
     }
 
@@ -472,15 +518,21 @@ internal class ReadingController(
         const val TAG = "MonetLens"
         const val TICK_MS = 100L
         const val CLEAR_FRAME_MS = 200L
-        const val FRAME_ATTEMPTS = 6
+        // After re-attaching an idle display the first frame can take a moment.
+        const val FRAME_ATTEMPTS = 14
         const val FRAME_RETRY_MS = 100L
         const val DISPLAY_CHANGE_SETTLE_MS = 600L
-        const val MAX_CHIPS = 40
+        const val MAX_LINES = 40
         const val MAX_LINE_CHARS = 500
         const val MAX_CONTEXT_CHARS = 1_800
+        const val DEFAULT_CARD_ALPHA = 0.9f
+        const val CARD_MAX_HEIGHT_FRACTION = 0.35f
 
         /** Tells the API the text was read off the screen, so it can allow for OCR slips. */
         const val SCREEN_OCR_HINT = "screen-ocr"
-        val CHIP_PADDING = 8.dp
+        val Margin = Spacing.x3
+
+        /** Card height assumed before it has been measured. */
+        val CARD_MIN_RESERVE = 120.dp
     }
 }
