@@ -14,7 +14,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -35,7 +34,10 @@ fun DetailSheet(
     text: String,
     onDismiss: () -> Unit,
     provided: Annotation? = null,
-    /** Reports a freshly fetched explanation (not one passed in via [provided]). */
+    /**
+     * Reports a freshly fetched explanation (never one passed in via [provided]). It is bound when the
+     * retained ViewModel is created, so it must outlive the sheet (e.g. a method of an activity ViewModel).
+     */
     onLoaded: (Annotation) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -43,16 +45,11 @@ fun DetailSheet(
     val viewModel: DetailViewModel = viewModel(
         key = "detail:$text",
         factory = viewModelFactory {
-            initializer { DetailViewModel(container.api, container.settingsRepository, text, container.notebook, provided) }
+            initializer { DetailViewModel(container.api, container.settingsRepository, text, container.notebook, provided, onLoaded) }
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
     val extras by viewModel.extras.collectAsStateWithLifecycle()
-
-    val currentOnLoaded by rememberUpdatedState(onLoaded)
-    LaunchedEffect(state) {
-        (state as? DetailUiState.Ready)?.let { if (provided == null) currentOnLoaded(it.annotation) }
-    }
 
     val speaker = remember { Speaker(context) }
     DisposableEffect(speaker) { onDispose { speaker.shutdown() } }

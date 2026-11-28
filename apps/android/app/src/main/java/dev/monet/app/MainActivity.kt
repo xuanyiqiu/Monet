@@ -57,6 +57,7 @@ import dev.monet.app.feature.settings.SettingsScreen
 import dev.monet.app.feature.settings.SettingsViewModel
 import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -113,9 +114,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val container = container
         // Only the first launch carries the intent; after rotation the ViewModel already has the text.
-        if (savedInstanceState == null) {
-            applyDebugApiOverride(intent)
-            handleIncoming(intent)
+        if (savedInstanceState == null) handleLaunchIntent(intent)
+        // The last result belongs to the account: drop it on sign-out (a new sign-in always follows one).
+        lifecycleScope.launch {
+            container.auth.state.distinctUntilChanged().collect { if (it == AuthState.SignedOut) viewModel.clearLastResult() }
         }
         setContent {
             val settingsViewModel: SettingsViewModel = viewModel(
@@ -271,23 +273,28 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        applyDebugApiOverride(intent)
-        handleIncoming(intent)
+        handleLaunchIntent(intent)
     }
 
     /** Debug builds only: `--es monet.api fake|local` picks the API for this launch. */
-    private fun applyDebugApiOverride(intent: Intent) {
+    private suspend fun applyDebugApiOverride(intent: Intent) {
         if (!BuildConfig.DEBUG) return
         val override = debugApiOverride(intent.getStringExtra(DEBUG_API_EXTRA)) ?: return
         val repo = container.settingsRepository
-        lifecycleScope.launch {
-            when (override) {
-                DebugApiOverride.FAKE -> repo.setUseFakeApi(true)
-                DebugApiOverride.LOCAL -> {
-                    repo.setApiBaseUrl(DEBUG_LOCAL_API_URL)
-                    repo.setUseFakeApi(false)
-                }
+        when (override) {
+            DebugApiOverride.FAKE -> repo.setUseFakeApi(true)
+            DebugApiOverride.LOCAL -> {
+                repo.setApiBaseUrl(DEBUG_LOCAL_API_URL)
+                repo.setUseFakeApi(false)
             }
+        }
+    }
+
+    /** Applies the debug API override first, then handles the intent, so a share never uses stale settings. */
+    private fun handleLaunchIntent(intent: Intent) {
+        lifecycleScope.launch {
+            applyDebugApiOverride(intent)
+            handleIncoming(intent)
         }
     }
 

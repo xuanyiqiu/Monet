@@ -47,6 +47,11 @@ class MainViewModel : ViewModel() {
         _lastResult.value = annotation
     }
 
+    /** Forgets the last result, e.g. when the account signs out. */
+    fun clearLastResult() {
+        _lastResult.value = null
+    }
+
     /** Reopens the stored last result in the sheet without a network call. */
     fun openLastResult() {
         _lastResult.value?.let(::explainSaved)

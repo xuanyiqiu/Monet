@@ -133,4 +133,12 @@ class MainViewModelTest {
         assertEquals("offline", lastResultMeaning(a.copy(translation = " ", note = "offline")))
         assertEquals("", lastResultMeaning(a.copy(translation = "", note = null)))
     }
+
+    @Test
+    fun `clearing the last result forgets it`() {
+        val vm = MainViewModel()
+        vm.rememberResult(annotation("你好"))
+        vm.clearLastResult()
+        assertNull(vm.lastResult.value)
+    }
 }
