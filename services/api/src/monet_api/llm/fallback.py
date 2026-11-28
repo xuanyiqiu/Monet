@@ -56,23 +56,35 @@ class FallbackProvider:
         self.unhealthy_cooldown_s = unhealthy_cooldown_s
         self.max_inflight = max_inflight
         self._clock = clock
-        self._cooldown: dict[int, float] = {}
+        self._cooldown: dict[str, float] = {}
+
+    @staticmethod
+    def key(p: LLMProvider) -> str:
+        """Breaker / cool-down key: one per provider and model, so a vendor-wide outage cools only its entries."""
+        return f"{p.name}/{p.model}"
 
     def _cool(self, p: LLMProvider, seconds: float) -> None:
         """Start a cool-down; never shorten one that is already running."""
-        self._cooldown[id(p)] = max(self._cooldown.get(id(p), 0.0), self._clock() + seconds)
+        k = self.key(p)
+        self._cooldown[k] = max(self._cooldown.get(k, 0.0), self._clock() + seconds)
 
     def _ready(self, p: LLMProvider) -> bool:
-        return self._cooldown.get(id(p), 0) <= self._clock()
+        return self._cooldown.get(self.key(p), 0) <= self._clock()
 
     def _order(self, depth: str = "full") -> list[LLMProvider]:
         base = self.providers
         if names := self.orders.get(depth):
-            by_model = {p.model: p for p in self.providers}
-            base = [by_model[m] for m in names if m in by_model]
+            lookup: dict[str, LLMProvider] = {}
+            for p in reversed(self.providers):  # first provider wins for a bare model name
+                lookup[p.model] = p
+            lookup.update({self.key(p): p for p in self.providers})  # "provider/model" is exact
+            base = []
+            for m in names:
+                if (p := lookup.get(m)) is not None and p not in base:
+                    base.append(p)
             base += [p for p in self.providers if p not in base]
         ready = [p for p in base if self._ready(p)]
-        cooling = sorted((p for p in base if p not in ready), key=lambda p: self._cooldown[id(p)])
+        cooling = sorted((p for p in base if p not in ready), key=lambda p: self._cooldown[self.key(p)])
         return ready + cooling
 
     async def _attempt(self, provider: LLMProvider, system: str, user: str, depth: str) -> dict:
@@ -149,7 +161,7 @@ class FallbackProvider:
                 if self._ready(p):
                     todo.remove(p)
                     return p
-            p = min(todo, key=lambda q: self._cooldown.get(id(q), 0))
+            p = min(todo, key=lambda q: self._cooldown.get(self.key(q), 0))
             todo.remove(p)
             return p
 

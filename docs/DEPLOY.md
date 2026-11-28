@@ -25,6 +25,22 @@ Create a project, copy the **session pooler** connection string and set it as `M
 ## LLM
 Gemini free tier. A fallback chain (`MONET_LLM_FALLBACK_MODELS`) absorbs 429s; when every model is exhausted the API degrades to dictionary results with an empty `translation`. For more capacity, point `openai_compat` at Groq, DeepSeek or Qwen.
 
+### Second LLM provider
+A Gemini-wide outage (503 on every model, or the shared free-key quota) takes the whole chain down. Add a second vendor with an OpenAI-compatible API (Groq, DeepSeek, Qwen) as a fallback; it is configuration only.
+
+1. Create an API key at the vendor and store it as a secret:
+   ```bash
+   printf '%s' 'THE_KEY' | gcloud secrets create llm-compat-key --data-file=- --project monet-515122
+   ```
+   (the Cloud Run service account needs `roles/secretmanager.secretAccessor` on it).
+2. Deploy with `--update-*` flags, which keep the other env vars (do not use `--set-env-vars`, it replaces them all). The `^@^` prefix changes the separator so the JSON commas survive:
+   ```bash
+   gcloud run services update monet --project monet-515122 --region europe-west1 \
+     --update-secrets MONET_LLM_COMPAT_API_KEY=llm-compat-key:latest \
+     --update-env-vars '^@^MONET_LLM_COMPAT_BASE_URL=https://api.deepseek.com/v1@MONET_LLM_FALLBACK_MODELS=["gemini-3.8-flash","openai_compat:deepseek-chat"]@MONET_LLM_FAST_MODELS=["gemini-3.1-flash-lite","openai_compat:deepseek-chat"]'
+   ```
+3. Entries are `model` (the primary `MONET_LLM_PROVIDER`) or `<provider>:<model>` with provider `gemini` or `openai_compat`. Optional `MONET_LLM_COMPAT_JSON_MODE=false` for vendors that reject `response_format`. If the key or base URL is missing, the prefixed entries are skipped with one startup warning. Each `provider/model` has its own cool-down, so Gemini entries can cool down while the compat entry keeps serving.
+
 ## Local smoke test of the image
 ```bash
 docker build -t monet-api services/api

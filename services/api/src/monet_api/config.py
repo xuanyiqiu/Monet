@@ -29,12 +29,17 @@ class Settings(BaseSettings):
     # LLM
     llm_provider: Literal["fake", "gemini", "openai_compat"] = "fake"
     llm_model: str = "gemini-3.5-flash"
+    # Chain entries: "model" (primary provider) or "<provider>:<model>", e.g. "openai_compat:deepseek-chat".
     llm_fallback_models: list[str] = Field(
         default_factory=lambda: ["gemini-3.1-flash-lite", "gemini-3.8-flash"]
     )
     llm_api_key: str | None = None
     llm_base_url: str | None = None  # openai_compat only, e.g. https://api.groq.com/openai/v1
     llm_timeout_s: float = 30.0
+    # Second vendor (OpenAI-compatible: Groq, DeepSeek, Qwen...), used by chain entries "openai_compat:<model>".
+    llm_compat_base_url: str | None = None
+    llm_compat_api_key: str | None = None  # secret; without it such entries are skipped at startup
+    llm_compat_json_mode: bool = True  # send response_format json_object
     # Per-depth routing. "fast" = Lens lines / Select, "full" = explain sheet.
     llm_fast_models: list[str] = Field(
         default_factory=lambda: ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"]
