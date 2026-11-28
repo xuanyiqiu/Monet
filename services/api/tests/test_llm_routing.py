@@ -182,7 +182,7 @@ async def test_6_hedge_threshold_per_depth_skips_cooling_models_and_caps_infligh
     chain = FallbackProvider(
         [dead, sluggish, cool], hedge_by_depth={"full": 0.05}, clock=lambda: now[0], unhealthy_cooldown_s=30
     )
-    chain._cooldown[id(cool)] = 30.0
+    chain._cooldown[FallbackProvider.key(cool)] = 30.0
     await chain.complete_json("s", "{}")
     assert cool.calls == 0 and sluggish.calls == 1
 
@@ -338,7 +338,7 @@ async def test_next_provider_is_chosen_by_current_readiness():
     orig = a.complete_json
 
     async def a_fails_and_b_goes_down(system, user):
-        chain._cooldown[id(b)] = 100.0  # b becomes unhealthy while a's call is in flight
+        chain._cooldown[FallbackProvider.key(b)] = 100.0  # b becomes unhealthy while a's call is in flight
         return await orig(system, user)
 
     a.complete_json = a_fails_and_b_goes_down
@@ -376,3 +376,152 @@ async def test_cooldown_is_never_shortened():
     chain._cool(a, chain.unhealthy_cooldown_s)  # a concurrent attempt's 503 would set t=40
     now[0] = 50.0
     assert not chain._ready(a)
+
+
+# ---- A-20: mixed provider chains ----
+
+
+def _mixed_settings(**kw):
+    base = dict(
+        llm_provider="gemini",
+        llm_api_key="G",
+        llm_model="g1",
+        llm_fallback_models=["g2", "openai_compat:ds"],
+        llm_fast_models=["g2", "openai_compat:ds"],
+        llm_compat_base_url="https://compat/v1",
+        llm_compat_api_key="C",
+        _env_file=None,
+    )
+    return Settings(**{**base, **kw})
+
+
+def test_a20_parse_model_entries():
+    from monet_api.llm.factory import build_provider, parse_model_entry
+
+    assert parse_model_entry("g1", "gemini") == ("gemini", "g1")
+    assert parse_model_entry("openai_compat:ds", "gemini") == ("openai_compat", "ds")
+    chain = build_provider(_mixed_settings())
+    assert [FallbackProvider.key(p) for p in chain.providers] == [
+        "gemini/g1",
+        "gemini/g2",
+        "openai_compat/ds",
+    ]
+    assert chain.orders["fast"][:2] == ["gemini/g2", "openai_compat/ds"]
+
+
+def test_a20_unknown_provider_skipped_with_one_warning(caplog):
+    from monet_api.llm.factory import build_provider
+
+    s = _mixed_settings(llm_fallback_models=["g2", "foo:x", "foo:y"], llm_fast_models=["foo:x"])
+    with caplog.at_level("WARNING"):
+        chain = build_provider(s)
+    assert [p.model for p in chain.providers] == ["g1", "g2"]
+    assert sum("skipped" in r.message for r in caplog.records) == 1
+
+
+def test_a20_compat_without_key_skipped_and_key_not_logged(caplog):
+    from monet_api.llm.factory import build_provider
+
+    with caplog.at_level("WARNING"):
+        chain = build_provider(_mixed_settings(llm_compat_api_key=None))
+    assert [p.name for p in chain.providers] == ["gemini", "gemini"]
+    assert sum("skipped" in r.message for r in caplog.records) == 1
+
+
+async def test_a20_gemini_outage_served_by_compat_with_per_provider_breaker():
+    from monet_api.llm.factory import build_provider
+
+    seen = []
+
+    def handler(req):
+        seen.append(str(req.url))
+        if "generativelanguage" in str(req.url):
+            return httpx.Response(503, text="high demand")
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"who": "ds"}'}}]})
+
+    chain = build_provider(_mixed_settings())
+    for p in chain.providers:
+        p._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    assert await chain.complete_json("s", "{}") == {"who": "ds"}
+    assert set(chain._cooldown) == {"gemini/g1", "gemini/g2"}
+    assert chain._ready(chain.providers[2])
+    n = len(seen)
+    assert await chain.complete_json("s", "{}") == {"who": "ds"}
+    assert len(seen) == n + 1  # both Gemini entries cooling: straight to compat
+
+
+def _compat(handler, **kw):
+    from monet_api.llm.openai_compat import OpenAICompatProvider
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return OpenAICompatProvider("http://h/v1", "k", "m", 5, 0.2, client=client, **kw)
+
+
+async def test_a20_compat_length_falls_through():
+    def handler(req):
+        body = {"choices": [{"finish_reason": "length", "message": {"content": '{"cut'}}]}
+        return httpx.Response(200, json=body)
+
+    chain = FallbackProvider([_compat(handler), Stub("b")])
+    assert await chain.complete_json("s", "{}") == {"who": "b"}
+
+
+async def test_a20_compat_fences_json_mode_and_max_tokens():
+    sent = []
+
+    def handler(req):
+        sent.append(json.loads(req.content))
+        text = '```json\n{"ok": 1}\n```'
+        return httpx.Response(
+            200, json={"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+        )
+
+    p = _compat(handler, max_tokens={"fast": 99, "full": 200})
+    with depth_scope("fast"):
+        assert await p.complete_json("s", "{}") == {"ok": 1}
+    assert sent[0]["max_tokens"] == 99
+    assert sent[0]["response_format"] == {"type": "json_object"}
+    await _compat(handler, json_mode=False).complete_json("s", "{}")
+    assert "response_format" not in sent[1]
+
+
+async def test_a20_compat_fail_fast_in_chain_but_retries_standalone(monkeypatch):
+    async def nosleep(_):
+        return None
+
+    monkeypatch.setattr("monet_api.llm.http.asyncio.sleep", nosleep)
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        return httpx.Response(503, text="busy")
+
+    with pytest.raises(LLMUnavailable):
+        await _compat(handler, fail_fast=True).complete_json("s", "{}")
+    assert len(calls) == 1
+    calls.clear()
+    with pytest.raises(LLMUnavailable):
+        await _compat(handler).complete_json("s", "{}")
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("url", "kept"),
+    [
+        ("https://api.deepseek.com/v1", True),
+        ("http://localhost:8000/v1", True),
+        ("http://127.0.0.1:8000/v1", True),
+        ("http://10.0.2.2:8000/v1", True),
+        ("http://api.deepseek.com/v1", False),
+        ("ftp://x/v1", False),
+        ("api.deepseek.com/v1", False),
+    ],
+)
+def test_a20_compat_base_url_must_be_https_or_local(url, kept, caplog):
+    from monet_api.llm.factory import build_provider
+
+    with caplog.at_level("WARNING"):
+        chain = build_provider(_mixed_settings(llm_compat_base_url=url))
+    assert (len(chain.providers) == 3) is kept
+    assert sum("skipped" in r.message for r in caplog.records) == (0 if kept else 1)
+    assert "C" not in [r.getMessage() for r in caplog.records]
