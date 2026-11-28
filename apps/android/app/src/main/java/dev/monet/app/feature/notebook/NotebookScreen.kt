@@ -54,6 +54,10 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import dev.monet.app.ui.components.EmptyState
+import dev.monet.app.ui.components.PrimaryButton
+import dev.monet.app.ui.components.ScreenTopBar
+import dev.monet.app.ui.components.SkeletonRows
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import dev.monet.app.R
@@ -108,38 +112,20 @@ fun NotebookScreen(state: NotebookUiState, now: Long, actions: NotebookActions, 
             stringResource(R.string.notebook_nothing_due_desc)
         }
         val searchDesc = stringResource(R.string.notebook_search_desc)
-        Row(Modifier.fillMaxWidth().padding(vertical = Spacing.x2), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = actions.onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
-            }
-            Text(stringResource(R.string.notebook_title), style = t.title, color = c.ink)
-        }
+        ScreenTopBar(stringResource(R.string.notebook_title), actions.onBack)
         if (state.total > 0) {
-            Button(
+            PrimaryButton(
+                text = if (state.dueToday > 0) {
+                    pluralStringResource(R.plurals.notebook_review_due, state.dueToday, state.dueToday)
+                } else {
+                    stringResource(R.string.notebook_nothing_due)
+                },
                 onClick = actions.onReview,
                 enabled = state.dueToday > 0,
-                shape = RoundedCornerShape(Radius.sm),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = c.seal,
-                    contentColor = c.paper,
-                    disabledContainerColor = c.surfaceSunken,
-                    disabledContentColor = c.inkFaint,
-                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics {
-                        contentDescription = reviewDesc
-                    },
-            ) {
-                Text(
-                    if (state.dueToday > 0) {
-                        pluralStringResource(R.plurals.notebook_review_due, state.dueToday, state.dueToday)
-                    } else {
-                        stringResource(R.string.notebook_nothing_due)
-                    },
-                    style = t.label,
-                )
-            }
+                    .semantics { contentDescription = reviewDesc },
+            )
             TextField(
                 value = state.query,
                 onValueChange = actions.onQuery,
@@ -161,12 +147,11 @@ fun NotebookScreen(state: NotebookUiState, now: Long, actions: NotebookActions, 
             )
         }
         when {
-            !state.loaded -> Text(stringResource(R.string.common_loading), style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
-            state.total == 0 -> Text(
+            !state.loaded -> SkeletonRows()
+            state.total == 0 -> EmptyState(
                 stringResource(R.string.notebook_empty),
-                style = t.body,
-                color = c.inkMuted,
-                modifier = Modifier.padding(top = Spacing.x8),
+                stringResource(R.string.notebook_empty_action),
+                actions.onBack,
             )
             state.items.isEmpty() -> Text(
                 stringResource(R.string.notebook_no_match, state.query),

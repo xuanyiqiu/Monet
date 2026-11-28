@@ -265,4 +265,13 @@
         <item quantity="many">Para repasar en %1$d días</item>
         <item quantity="other">Para repasar en %1$d días</item>
     </plurals>
+    <string name="home_destination_documents">Documentos</string>
+    <string name="home_destination_notebook">Cuaderno</string>
+    <string name="home_destination_lens">Lente</string>
+    <plurals name="home_notebook_due">
+        <item quantity="one">%1$d pendiente</item>
+        <item quantity="many">%1$d pendientes</item>
+        <item quantity="other">%1$d pendientes</item>
+    </plurals>
+    <string name="notebook_empty_action">Explicar un texto</string>
 </resources>

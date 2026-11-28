@@ -22,10 +22,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -35,6 +38,7 @@ import dev.monet.app.feature.auth.LoginScreen
 import dev.monet.app.feature.auth.LoginViewModel
 import dev.monet.app.feature.detail.DetailSheet
 import dev.monet.app.feature.home.HomeScreen
+import dev.monet.app.feature.home.notebookDueCount
 import dev.monet.app.feature.home.MainViewModel
 import dev.monet.app.feature.home.Screen
 import dev.monet.app.feature.home.IncomingShare
@@ -213,6 +217,18 @@ class MainActivity : ComponentActivity() {
             Screen.Home -> {
                 val lens by LensState.state.collectAsStateWithLifecycle()
                 val lastResult by viewModel.lastResult.collectAsStateWithLifecycle()
+                val notebookEntries by container.notebook.entries.collectAsStateWithLifecycle()
+                LaunchedEffect(Unit) { container.notebook.load() }
+                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                var now by androidx.compose.runtime.remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(lifecycleOwner) {
+                    lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                        while (true) {
+                            now = System.currentTimeMillis()
+                            kotlinx.coroutines.delay(60_000)
+                        }
+                    }
+                }
                 HomeScreen(
                     onExplain = viewModel::explain,
                     onOpenSettings = { viewModel.open(Screen.Settings) },
@@ -222,6 +238,7 @@ class MainActivity : ComponentActivity() {
                     onToggleLens = ::toggleLens,
                     lastResult = lastResult,
                     onOpenLastResult = viewModel::openLastResult,
+                    notebookDue = notebookDueCount(notebookEntries, now),
                 )
             }
             Screen.Settings -> SettingsScreen(

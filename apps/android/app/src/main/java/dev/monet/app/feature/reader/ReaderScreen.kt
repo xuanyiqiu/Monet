@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -69,6 +70,7 @@ import dev.monet.app.feature.library.statusLabel
 import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import dev.monet.app.ui.components.ScreenTopBar
 import androidx.compose.ui.res.stringResource
 import dev.monet.app.R
 import dev.monet.app.core.ui.asString
@@ -119,15 +121,11 @@ fun ReaderScreen(
     val doc = state.document
     Box(modifier.fillMaxSize().background(c.paper).systemBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Spacing.x2, vertical = Spacing.x2),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = actions.onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
-                }
-                Text(doc?.title ?: stringResource(R.string.reader_document), style = t.title, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+            ScreenTopBar(
+                doc?.title ?: stringResource(R.string.reader_document),
+                actions.onBack,
+                Modifier.padding(horizontal = Spacing.gutter - Spacing.x2),
+            )
             HorizontalDivider(color = c.hairline)
             when {
                 doc == null && state.error != null -> Notice(state.error.asString())
@@ -334,8 +332,8 @@ private fun LineCard(line: DocumentLine, onDetails: () -> Unit, onClose: () -> U
                 color = c.ink,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.x2)) {
-                TextButton(onClick = onDetails) { Text(stringResource(R.string.common_details), style = t.label, color = c.seal) }
-                TextButton(onClick = onClose) { Text(stringResource(R.string.common_close), style = t.label, color = c.inkMuted) }
+                TextButton(onClick = onDetails, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.common_details), style = t.label, color = c.seal) }
+                TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.common_close), style = t.label, color = c.inkMuted) }
             }
         }
     }

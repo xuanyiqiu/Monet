@@ -43,6 +43,8 @@ import dev.monet.app.ui.theme.Monet
 import dev.monet.app.ui.theme.MonetTheme
 import dev.monet.app.ui.theme.Radius
 import dev.monet.app.ui.theme.Spacing
+import dev.monet.app.ui.components.ScreenTopBar
+import dev.monet.app.ui.components.SkeletonRows
 import androidx.compose.ui.res.stringResource
 import dev.monet.app.R
 
@@ -75,11 +77,7 @@ fun ReviewScreen(state: ReviewUiState, actions: ReviewActions, modifier: Modifie
             .systemBarsPadding()
             .padding(horizontal = Spacing.gutter),
     ) {
-        Row(Modifier.fillMaxWidth().padding(vertical = Spacing.x2), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = actions.onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = c.ink)
-            }
-            Text(stringResource(R.string.review_title), style = t.title, color = c.ink, modifier = Modifier.weight(1f))
+        ScreenTopBar(stringResource(R.string.review_title), actions.onBack) {
             if (session != null && !session.done) {
                 Text(
                     stringResource(R.string.review_progress, session.position, session.total),
@@ -92,7 +90,7 @@ fun ReviewScreen(state: ReviewUiState, actions: ReviewActions, modifier: Modifie
             }
         }
         when {
-            session == null -> Text(stringResource(R.string.common_loading), style = t.body, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x4))
+            session == null -> SkeletonRows(rows = 2)
             session.total == 0 -> Text(stringResource(R.string.notebook_nothing_due), style = t.reading, color = c.inkMuted, modifier = Modifier.padding(top = Spacing.x8))
             session.done -> Summary(session, actions.onBack)
             else -> CardFlow(session, actions)

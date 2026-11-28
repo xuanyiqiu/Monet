@@ -56,6 +56,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import dev.monet.app.core.network.Annotation
 import dev.monet.app.core.network.Expression
@@ -187,7 +188,7 @@ private fun ActionButton(
     description: String = label,
     onClick: () -> Unit,
 ) {
-    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = description }) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = description }) {
         Icon(icon, contentDescription = null, tint = tint)
         Text(label, style = Monet.type.label, color = tint, modifier = Modifier.padding(start = Spacing.x1))
     }
