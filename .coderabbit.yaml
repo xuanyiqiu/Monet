@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: "Be direct and brief. Only flag real problems: bugs, rule violations, missing tests. Skip style nits that ruff or Android lint already catch."
+
+reviews:
+  profile: assertive
+  # Keep the PR description untouched (no AI attribution in PRs): summary goes in CodeRabbit's own comment.
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  poem: false
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+  path_filters:
+    - "!**/build/**"
+    - "!**/.gradle/**"
+    - "!.tools/**"
+    - "!.data/**"
+    - "!services/api/data/raw/**"
+    - "!services/api/data/generated/**"
+    - "!**/gradle/wrapper/**"
+    - "!**/*.lock"
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Repo-wide hard rules (from CLAUDE.md):
+        - No AI attribution anywhere: flag any "Co-Authored-By: Claude", "Generated with Claude Code" or similar in code, docs or commit text.
+        - Never commit secrets: flag .env files, API keys, tokens, keystores, google-services.json.
+        - Monet's only database is Docker "monet-db" on port 54329, database "monet". Flag any connection string or config that uses the default Postgres port or a database named "postgres" (that is the developer's work database).
+        - A branch should stay in one area: apps/android/** (Android) or services/api/** (API). Flag mixed changes, except appends to docs/PROGRESS.md and docs/BACKLOG.md checkboxes.
+    - path: "contracts/openapi.yaml"
+      instructions: |
+        This is the API source of truth. Feature branches must NOT change it; changes go through a "Contract requests" entry in docs/PROGRESS.md.
+        If this file changes, flag it prominently and check that both the API (services/api) and the Android client (apps/android) stay consistent with it.
+    - path: "services/api/**/*.py"
+      instructions: |
+        Python 3.12 API, ruff + pytest. Check that behavior matches contracts/openapi.yaml (paths, status codes, field names, nullability).
+        New behavior needs pytest tests. Watch for blocking I/O in async code, unvalidated input, missing timeouts on outbound HTTP/LLM calls, and secrets read from anywhere other than environment/settings.
+    - path: "services/api/tests/**"
+      instructions: "Tests must not need network access or real external keys; external services should be faked or mocked. Tests that need a DB must use monet-db (port 54329) only."
+    - path: "apps/android/**/*.kt"
+      instructions: |
+        Kotlin + Jetpack Compose. UI must follow docs/DESIGN_SYSTEM.md (colors, typography, spacing tokens; no hard-coded values the design system already defines).
+        Check: no work on the main thread, coroutines scoped to lifecycle/ViewModel, state hoisting in composables, no leaked Context, user-facing strings in resources (zh/es/en), and network models matching contracts/openapi.yaml.
+        New logic needs unit tests (testDebugUnitTest).
+    - path: "apps/android/**/res/values*/strings.xml"
+      instructions: "The app ships in zh, es and en. Flag strings added to one locale but missing from the others."
+    - path: "docs/**"
+      instructions: "docs/PROGRESS.md is append-only for agents: flag edits or deletions of existing entries."
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "CLAUDE.md"
+      - "AGENTS.md"
+      - "docs/ARCHITECTURE.md"
+      - "docs/DESIGN_SYSTEM.md"
+
+chat:
+  auto_reply: true
