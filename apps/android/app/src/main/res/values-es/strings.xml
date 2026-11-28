@@ -130,7 +130,7 @@
     <string name="detail_section_meaning">SIGNIFICADO</string>
     <string name="detail_section_breakdown">DESGLOSE</string>
     <string name="detail_section_why">POR QUÉ SE DICE ASÍ</string>
-    <string name="detail_translation_busy">La traducción no está disponible ahora. El servicio de IA está ocupado.</string>
+    <string name="detail_translation_busy">La traducción no está disponible ahora. El servicio de traducción está ocupado. Inténtalo de nuevo en un momento.</string>
     <string name="detail_listen">Escuchar</string>
     <string name="detail_listen_desc">Escuchar. Vuelve a tocar durante la reproducción para oírlo más lento</string>
     <string name="detail_slow">Lento</string>

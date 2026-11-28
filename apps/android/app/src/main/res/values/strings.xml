@@ -131,7 +131,7 @@
     <string name="detail_section_meaning">MEANING</string>
     <string name="detail_section_breakdown">BREAKDOWN</string>
     <string name="detail_section_why">WHY IT SAYS THAT</string>
-    <string name="detail_translation_busy">Translation unavailable right now. The AI service is busy.</string>
+    <string name="detail_translation_busy">Translation unavailable right now. The translation service is busy. Try again in a moment.</string>
     <string name="detail_listen">Listen</string>
     <string name="detail_listen_desc">Listen. Tap again while playing for slow</string>
     <string name="detail_slow">Slow</string>

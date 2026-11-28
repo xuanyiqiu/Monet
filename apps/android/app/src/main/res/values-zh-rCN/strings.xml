@@ -130,7 +130,7 @@
     <string name="detail_section_meaning">含义</string>
     <string name="detail_section_breakdown">逐词拆解</string>
     <string name="detail_section_why">为什么这么说</string>
-    <string name="detail_translation_busy">暂时无法翻译，AI 服务正忙。</string>
+    <string name="detail_translation_busy">暂时无法翻译，翻译服务繁忙，请稍后重试。</string>
     <string name="detail_listen">朗读</string>
     <string name="detail_listen_desc">朗读。播放时再点按可慢速朗读</string>
     <string name="detail_slow">慢速</string>
