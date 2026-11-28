@@ -76,7 +76,7 @@ async def test_http_helper_503_is_one_call_and_unavailable():
 
     c = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     with pytest.raises(LLMUnavailable) as ei:
-        await post_with_retry(c, "http://x", json={}, headers={})
+        await post_with_retry(c, "http://x", json={}, headers={}, retries=0)
     assert len(calls) == 1 and ei.value.kind == "503"
 
 
@@ -92,11 +92,11 @@ async def test_http_helper_timeout_is_unavailable_and_connection_reset_retried_o
 
     c1 = httpx.AsyncClient(transport=httpx.MockTransport(timeout))
     with pytest.raises(LLMUnavailable) as ei:
-        await post_with_retry(c1, "http://x", json={}, headers={})
+        await post_with_retry(c1, "http://x", json={}, headers={}, retries=0)
     assert ei.value.kind == "timeout"
     c2 = httpx.AsyncClient(transport=httpx.MockTransport(reset))
     with pytest.raises(LLMUnavailable):
-        await post_with_retry(c2, "http://x", json={}, headers={})
+        await post_with_retry(c2, "http://x", json={}, headers={}, retries=0)
     assert len(seen) == 2
 
 
@@ -302,3 +302,66 @@ async def test_10_guard_429_retry_after_still_respected():
     now[0] = 18.0
     await chain.complete_json("s", "{}")
     assert primary.calls == 2
+
+
+def test_single_model_chain_still_gets_deadlines():
+    from monet_api.llm.factory import build_provider
+
+    s = Settings(
+        llm_provider="gemini",
+        llm_api_key="k",
+        llm_model="solo",
+        llm_fallback_models=[],
+        llm_fast_models=["solo"],
+        _env_file=None,
+    )
+    p = build_provider(s)
+    assert isinstance(p, FallbackProvider)
+    assert p.deadline_by_depth == {"fast": 10.0, "full": 20.0}
+
+
+async def test_failed_hedge_refills_the_slot_immediately():
+    a = Stub("a", delay=0.5)
+    b = Stub("b", error=busy(), delay=0.0)
+    c = Stub("c", delay=0.0)
+    chain = FallbackProvider([a, b, c], hedge_after_s=0.05, orders={"full": ["a", "b", "c"]})
+    t = time.monotonic()
+    # b is hedged at 0.05 s and fails at once; c must start right away, not after another 0.05 s interval
+    assert await chain.complete_json("s", "{}") == {"who": "c"}
+    assert time.monotonic() - t < 0.12 and c.calls == 1
+
+
+async def test_next_provider_is_chosen_by_current_readiness():
+    now = [0.0]
+    a, b, c = Stub("a", error=busy()), Stub("b"), Stub("c")
+    chain = FallbackProvider([a, b, c], clock=lambda: now[0])
+    orig = a.complete_json
+
+    async def a_fails_and_b_goes_down(system, user):
+        chain._cooldown[id(b)] = 100.0  # b becomes unhealthy while a's call is in flight
+        return await orig(system, user)
+
+    a.complete_json = a_fails_and_b_goes_down
+    assert await chain.complete_json("s", "{}") == {"who": "c"}
+    assert b.calls == 0
+
+
+async def test_openai_compat_keeps_backoff_retries_without_a_chain(monkeypatch):
+    from monet_api.llm.openai_compat import OpenAICompatProvider
+
+    async def no_sleep(s):
+        return None
+
+    monkeypatch.setattr("asyncio.sleep", no_sleep)
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        if len(calls) < 3:
+            return httpx.Response(503, text="busy")
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"x": 1}'}}]})
+
+    p = OpenAICompatProvider(
+        "http://h/v1", "k", "m", 5, 0.2, client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    assert await p.complete_json("s", "{}") == {"x": 1} and len(calls) == 3

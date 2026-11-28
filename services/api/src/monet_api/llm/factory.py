@@ -35,9 +35,8 @@ def build_provider(s: Settings, metrics: Metrics | None = None) -> LLMProvider:
             )
             for m in models
         ]
-        if len(providers) == 1:
-            return providers[0]
 
+        # a single model is wrapped too, so the per-depth deadline and hedging still apply
         def on_hedge(kind: str) -> None:
             if metrics:
                 metrics.inc("monet_llm_hedges_total", kind=kind)

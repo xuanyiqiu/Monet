@@ -18,10 +18,12 @@ class GeminiProvider:
         client: httpx.AsyncClient | None = None,
         thinking_budget: int | None = None,
         max_output_tokens: dict[str, int | None] | None = None,
+        fail_fast: bool = True,
     ) -> None:
         self.model = model
         self._thinking_budget = thinking_budget
         self._max_output = max_output_tokens or {}
+        self._retries = 0 if fail_fast else 2  # fail_fast: a fallback chain moves to the next model instead
         self._key = api_key
         self._temperature = temperature
         self._client = client or httpx.AsyncClient(timeout=timeout_s)
@@ -41,6 +43,7 @@ class GeminiProvider:
             _URL.format(model=self.model),
             json=body,
             headers={"x-goog-api-key": self._key},
+            retries=self._retries,
             label="gemini",
         )
         try:

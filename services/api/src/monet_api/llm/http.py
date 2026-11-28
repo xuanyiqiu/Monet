@@ -19,21 +19,30 @@ async def post_with_retry(
     *,
     json: dict,
     headers: dict[str, str],
-    retries: int = 0,
+    retries: int = 2,
     backoff_s: float = 0.8,
     label: str = "llm",
 ) -> httpx.Response:
     """POST once. 5xx and timeouts raise LLMUnavailable right away (the caller fails over to the next
-    model instead of waiting). Only a dropped connection is retried, once and immediately.
-    `retries` > 0 opts in to backoff retries on 5xx (the LLM providers do not use it)."""
+    model instead of waiting) when `retries=0`, which is the mode for providers inside a fallback chain
+    (a dropped connection still gets one immediate retry). With `retries` > 0 (default, for providers that
+    run without a chain) 5xx, timeouts and connection errors back off and retry."""
     transport_left = 1
     attempt = 0
     while True:
         try:
             r = await client.post(url, json=json, headers=headers)
         except httpx.TimeoutException as e:
+            if attempt < retries:
+                await asyncio.sleep(backoff_s * (2**attempt))
+                attempt += 1
+                continue
             raise LLMUnavailable(f"{label} timeout: {type(e).__name__}", "timeout") from e
         except httpx.TransportError as e:
+            if attempt < retries:
+                await asyncio.sleep(backoff_s * (2**attempt))
+                attempt += 1
+                continue
             if transport_left > 0:
                 transport_left -= 1
                 continue

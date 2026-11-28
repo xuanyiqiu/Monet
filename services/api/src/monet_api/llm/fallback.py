@@ -139,7 +139,17 @@ class FallbackProvider:
                 return order[0], "duplicate"
             return None
 
-        launch(todo.pop(0))
+        def next_todo() -> LLMProvider:
+            """First provider that is healthy right now; if all are cooling, the one recovering first."""
+            for p in todo:
+                if self._ready(p):
+                    todo.remove(p)
+                    return p
+            p = min(todo, key=lambda q: self._cooldown.get(id(q), 0))
+            todo.remove(p)
+            return p
+
+        launch(next_todo())
         try:
             while pending:
                 target = hedge_target()
@@ -214,7 +224,14 @@ class FallbackProvider:
                         )
                         errors.append(str(e))
                 if not pending and todo:
-                    launch(todo.pop(0))
+                    launch(next_todo())
+                elif (
+                    todo
+                    and len(pending) < self.max_inflight
+                    and hedge_s is not None
+                    and any(self._ready(p) for p in todo)
+                ):
+                    launch(next_todo())  # a hedged attempt failed: refill the free slot now
             raise LLMError("all providers failed: " + " | ".join(e[:120] for e in errors))
         finally:
             for task in pending:
