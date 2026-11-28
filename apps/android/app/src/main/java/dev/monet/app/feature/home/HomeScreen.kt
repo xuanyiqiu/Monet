@@ -2,6 +2,16 @@ package dev.monet.app.feature.home
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import dev.monet.app.core.network.Annotation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,6 +56,8 @@ fun HomeScreen(
     onToggleLens: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenNotebook: () -> Unit = {},
+    lastResult: Annotation? = null,
+    onOpenLastResult: () -> Unit = {},
 ) {
     val c = Monet.colors
     val t = Monet.type
@@ -57,6 +69,8 @@ fun HomeScreen(
             .fillMaxSize()
             .background(c.paper)
             .systemBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.gutter, vertical = Spacing.x6),
         verticalArrangement = Arrangement.spacedBy(Spacing.x4),
     ) {
@@ -108,6 +122,7 @@ fun HomeScreen(
         ) {
             Text("Explain", style = t.label)
         }
+        lastResult?.let { LastResultCard(it, onOpenLastResult) }
         HorizontalDivider(color = c.hairline, modifier = Modifier.padding(vertical = Spacing.x2))
         Text("DOCUMENTS", style = t.label, color = c.inkMuted)
         Text("Read PDFs, Word files and text files with translations.", style = t.body, color = c.inkMuted)
@@ -152,6 +167,37 @@ fun HomeScreen(
         }
     }
 }
+
+@Composable
+private fun LastResultCard(annotation: Annotation, onClick: () -> Unit) {
+    val c = Monet.colors
+    val t = Monet.type
+    val shape = RoundedCornerShape(Radius.sm)
+    val meaning = lastResultMeaning(annotation)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.surface)
+            .border(1.dp, c.hairline, shape)
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Last result: ${annotation.text}. $meaning. Tap to open."
+            }
+            .padding(Spacing.x4),
+        verticalArrangement = Arrangement.spacedBy(Spacing.x2),
+    ) {
+        Text("LAST RESULT", style = t.label, color = c.inkMuted)
+        Text(annotation.text, style = t.reading, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (meaning.isNotEmpty()) {
+            Text(meaning, style = t.body, color = c.inkMuted, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** The text shown under the source: the translation, or the model-unavailable note when there is none. */
+internal fun lastResultMeaning(annotation: Annotation): String =
+    annotation.translation.ifBlank { annotation.note.orEmpty() }.trim()
 
 @Preview(name = "Home light", showBackground = true, widthDp = 360, heightDp = 640)
 @Composable

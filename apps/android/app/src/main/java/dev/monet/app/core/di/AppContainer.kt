@@ -58,14 +58,17 @@ private class SwitchingMonetApi(
         val cached = remote
         if (cached != null && cached.first == s.apiBaseUrl) return cached.second
         // Both lambdas run on OkHttp threads, so blocking here is fine. The signed-in session wins;
-        // the Settings token is the fallback for a local dev API that accepts `dev:` tokens.
+        // the Settings token is used for a local dev API (non-https), which never sees the session token.
         val api = CachingMonetApi(
             RemoteMonetApi(
                 baseUrl = s.apiBaseUrl,
                 token = {
-                    runBlocking { auth.accessToken() ?: settingsRepository.settings.first().authToken }
+                    runBlocking {
+                        val dev = settingsRepository.settings.first().authToken
+                        bearerToken(s.apiBaseUrl, if (isSecureBaseUrl(s.apiBaseUrl)) auth.accessToken() else null, dev)
+                    }
                 },
-                renewToken = { runBlocking { auth.accessToken(force = true) } },
+                renewToken = { if (isSecureBaseUrl(s.apiBaseUrl)) runBlocking { auth.accessToken(force = true) } else null },
             ),
             cache,
         )
