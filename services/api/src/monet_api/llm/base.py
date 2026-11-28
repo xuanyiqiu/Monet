@@ -1,5 +1,8 @@
 import json
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Protocol
 
 
@@ -13,6 +16,39 @@ class LLMRateLimited(LLMError):
     def __init__(self, message: str, retry_after: float = 30.0) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class LLMUnavailable(LLMError):
+    """Model overloaded or unreachable (HTTP 5xx, timeout, connection error). `kind` is "503", "timeout"...
+
+    Retrying the same model inside one request only adds latency: callers move to the next model and
+    mark this one unhealthy for a cool-down.
+    """
+
+    def __init__(self, message: str, kind: str = "unavailable") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+class LLMTruncated(LLMError):
+    """The model hit its output cap (finish reason MAX_TOKENS): the JSON is cut, try another model."""
+
+
+_depth: ContextVar[str] = ContextVar("llm_depth", default="full")
+
+
+def current_depth() -> str:
+    """ "fast" (Lens lines, Select) or "full": picks model order, hedge threshold, deadline, output cap."""
+    return _depth.get()
+
+
+@contextmanager
+def depth_scope(depth: str) -> Iterator[None]:
+    token = _depth.set(depth)
+    try:
+        yield
+    finally:
+        _depth.reset(token)
 
 
 class LLMProvider(Protocol):

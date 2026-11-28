@@ -29,7 +29,7 @@ async def test_retry_then_success(monkeypatch):
         calls.append(1)
         return httpx.Response(503, text="busy") if len(calls) < 3 else httpx.Response(200, json={"ok": True})
 
-    r = await post_with_retry(client_with(handler), "http://x", json={}, headers={})
+    r = await post_with_retry(client_with(handler), "http://x", json={}, headers={}, retries=2)
     assert r.json() == {"ok": True} and len(calls) == 3
 
 

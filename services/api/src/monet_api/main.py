@@ -106,6 +106,8 @@ def create_app(settings: Settings | None = None, llm: LLMProvider | None = None)
         tokenizer,
         InstrumentedProvider(llm, metrics) if llm else build_provider(settings, metrics),
         TieredCache(MemoryCache(), settings.redis_url),
+        lines_per_call=settings.lines_per_llm_call,
+        lines_concurrency=settings.lines_llm_concurrency,
     )
     app.state.rate_limiter = build_rate_limiter(settings)
     repo: DocumentRepo = db.PgDocumentRepo(engine) if engine is not None else MemoryDocumentRepo()
