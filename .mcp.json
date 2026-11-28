@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "mobile": {
+      "type": "stdio",
+      "command": "D:/Monet/.tools/node/node.exe",
+      "args": ["D:/Monet/.tools/mcp/mobile-mcp/node_modules/@mobilenext/mobile-mcp/lib/index.js"],
+      "env": {
+        "ANDROID_HOME": "D:/Monet/.tools/android-sdk",
+        "MOBILEMCP_DISABLE_TELEMETRY": "1"
+      }
+    }
+  }
+}
