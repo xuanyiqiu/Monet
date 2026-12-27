@@ -42,7 +42,7 @@ fun joinLines(lines: List<String>): String {
 
 private const val MAX_HEIGHT_RATIO = 1.6f
 private const val MAX_GAP_FACTOR = 0.8f
-private const val WRAPPED_GAP_FACTOR = 1.25f
+internal const val WRAPPED_GAP_FACTOR = 1.25f
 private const val FULL_LINE_FRACTION = 0.85f
 private const val MIN_OVERLAP = 0.3f
 
