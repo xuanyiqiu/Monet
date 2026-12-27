@@ -21,6 +21,7 @@ import dev.monet.app.feature.lens.capture.ReadHistory
 import dev.monet.app.feature.lens.capture.ReadingSession
 import dev.monet.app.feature.lens.capture.RereadTracker
 import dev.monet.app.feature.lens.capture.ReadingUnit
+import dev.monet.app.feature.lens.capture.ReusePlan
 import dev.monet.app.feature.lens.capture.ScreenLine
 import dev.monet.app.feature.lens.capture.ScreenReader
 import dev.monet.app.feature.lens.capture.TextBlock
@@ -206,6 +207,9 @@ internal class ReadingController(
         var reused = 0
         var rows = 0
         var ocrNanos = 0L
+        var profileMs = 0L
+        var planMs = 0L
+        var why: String? = null
         var shownMs: Long? = null
 
         fun elapsedMs() = (System.nanoTime() - startedAt) / 1_000_000
@@ -215,7 +219,8 @@ internal class ReadingController(
         }
 
         override fun toString() =
-            "read mode=$mode dy=${dy ?: "-"} reused=$reused rows=$rows ocr=${ocrNanos / 1_000_000}ms card=${shownMs?.let { "${it}ms" } ?: "-"}"
+            "read mode=$mode why=${why ?: "-"} dy=${dy ?: "-"} reused=$reused rows=$rows profile=${profileMs}ms plan=${planMs}ms " +
+                "ocr=${ocrNanos / 1_000_000}ms card=${shownMs?.let { "${it}ms" } ?: "-"}"
     }
 
     private fun read(fresh: Boolean) {
@@ -251,11 +256,15 @@ internal class ReadingController(
             var shownEarly = false
             try {
                 val analysis = withContext(Dispatchers.Default) {
-                    analyse(cap, regions, contentTop, navBar, topBand, stats) { units ->
+                    analyse(cap, regions, contentTop, navBar, topBand, stats) { units, knownTexts, probe ->
                         withContext(Dispatchers.Main.immediate) {
                             markPrevious()
-                            shownEarly = show(units.first, fresh, complete = false, knownTexts = units.second)
-                            if (shownEarly) stats.shown()
+                            val would = !shownEarly && show(units, fresh, complete = false, knownTexts = knownTexts, probe = probe)
+                            if (would && !probe) {
+                                shownEarly = true
+                                stats.shown()
+                            }
+                            would
                         }
                     }
                 }
@@ -298,13 +307,14 @@ internal class ReadingController(
     /**
      * Puts a freshly read page on screen. With [complete] false these are only the units at the top,
      * shown only when the band can safely start on them (see [firstStripStart], which also takes
-     * [knownTexts]). Returns whether they were shown.
+     * [knownTexts]). Returns whether they were shown, or with [probe] whether they would be.
      */
     private suspend fun show(
         units: List<ReadingUnit>,
         fresh: Boolean,
         complete: Boolean,
         knownTexts: List<String> = emptyList(),
+        probe: Boolean = false,
     ): Boolean {
         val settings = host.container.settingsRepository.settings.first()
         val target = settings.targetLang
@@ -315,6 +325,7 @@ internal class ReadingController(
         } else {
             firstStripStart(units, knownTexts, history, settings.linesPerStep, target, source) ?: return false
         }
+        if (probe) return true
         lang = settings.targetLang to settings.sourceLang
         requestedAlpha = (readScrimAlpha(settings.overlayOpacity) + 0.05f).coerceAtMost(0.95f)
         partial = !complete
@@ -344,9 +355,9 @@ internal class ReadingController(
     }
 
     /**
-     * Grab, recognize and group, all off the main thread. Null when no frame arrived in time. On a
-     * full read [onTopUnits] gets the units at the top of the screen before the rest is recognized,
-     * from the same frame, so our own windows are never in it.
+     * Grab, recognize and group, all off the main thread. Null when no frame arrived in time.
+     * [onTopUnits] gets the units at the top of the screen that are already certain before the rest
+     * is recognized, from the same frame, so our own windows are never in it.
      */
     private suspend fun analyse(
         cap: ScreenCapturer,
@@ -355,7 +366,7 @@ internal class ReadingController(
         navBar: Int,
         topBand: Int,
         stats: ReadStats,
-        onTopUnits: suspend (Pair<List<ReadingUnit>, List<String>>) -> Unit,
+        onTopUnits: suspend (units: List<ReadingUnit>, knownTexts: List<String>, probe: Boolean) -> Boolean,
     ): Analysis? {
         val frame = awaitFrame(cap) ?: return null
         try {
@@ -373,25 +384,39 @@ internal class ReadingController(
                 blocks.filter { it.top >= contentTop && it.bottom <= contentBottom && isReadable(it.text) },
             )
 
+            val profileStarted = System.nanoTime()
+            val profile = profileOf(frame)
+            stats.profileMs = (System.nanoTime() - profileStarted) / 1_000_000
             val result = reader.read(
-                profile = profileOf(frame),
+                profile = profile,
                 area = contentStrip(mapping, contentTop, contentBottom),
                 mask = toCapture(mapping, regions),
-                recognize = { strip ->
+                recognize = { strips ->
                     val from = System.nanoTime()
-                    recognizer.recognize(frame, strip).also { stats.ocrNanos += System.nanoTime() - from }
+                    recognizer.recognizeRows(frame, strips).also { stats.ocrNanos += System.nanoTime() - from }
                 },
-                onFirstStrip = { lines, cut ->
-                    stats.mode = "full"
+                early = { lines, known, probe ->
                     val blocks = blocksOf(lines)
-                    val units = unitsOf(closedBlocks(blocks, (cut * mapping.scaleY).toInt()))
+                    val units = unitsOf(closedBlocks(blocks, (known * mapping.scaleY).toInt()))
                     // Held-back blocks are not shown yet, but they count towards what script the page is in.
-                    if (units.isNotEmpty()) onTopUnits(units to blocks.map { it.text })
+                    units.isNotEmpty() && onTopUnits(units, blocks.map { it.text }, probe)
+                },
+                onPlan = { plan, millis ->
+                    stats.planMs = millis
+                    when (plan) {
+                        is ReusePlan.Full -> {
+                            stats.mode = "full"
+                            stats.why = plan.reason
+                        }
+                        is ReusePlan.Partial -> {
+                            stats.mode = "reuse"
+                            stats.dy = plan.dy
+                            stats.reused = plan.reused.size
+                            stats.rows = plan.strips.sumOf { it.height }
+                        }
+                    }
                 },
             )
-            stats.mode = if (result.dy == null) "full" else "reuse"
-            stats.dy = result.dy
-            stats.reused = result.reused
             stats.rows = result.rows
             if (Log.isLoggable(TAG, Log.DEBUG)) {
                 mapping.toScreen(result.lines).forEach { Log.d(TAG, "line [${it.left},${it.top} ${it.right},${it.bottom}] ${it.text}") }

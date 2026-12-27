@@ -25,8 +25,8 @@ class ScreenReaderTest {
         val firsts = mutableListOf<Int>()
         val result = read(
             frame.profile(), CONTENT, mask,
-            recognize = { strips += it; fakeOcr(lines, scroll, it) },
-            onFirstStrip = { _, cut -> firsts += cut },
+            recognize = { asked -> strips += asked; asked.flatMap { fakeOcr(lines, scroll, it) } },
+            early = { _, known, probe -> if (!probe) firsts += known; false },
         )
         Run(result, strips, firsts)
     }
@@ -57,8 +57,7 @@ class ScreenReaderTest {
                 assertTrue("$from->$to area=$area fell back", dy != null)
                 assertTrue("$from->$to dy=$dy", abs(dy!! - (from - to) / SCALE) <= 1f)
                 assertTrue("$from->$to reused ${next.result.reused}", next.result.reused >= 10)
-                assertTrue("$from->$to read ${next.result.rows}", next.result.rows < CONTENT.height / 2)
-                assertTrue(next.firsts.isEmpty())
+                assertTrue("$from->$to read ${next.result.rows} ${next.strips}", next.result.rows < CONTENT.height / 2)
                 assertMatchesFullRead(article, to, next.result.lines)
             }
         }
@@ -151,7 +150,7 @@ class ScreenReaderTest {
     @Test
     fun `the line check alone rejects other text in the same place, at any nearby shift`() {
         val other = article.mapIndexed { i, l -> l.copy(text = textOf(7000 + i, l.text.length)) }
-        val before = ReadMemory(render(article).profile(), emptyList(), CONTENT, emptyList())
+        val before = ReadMemory(render(article).profile(), emptyList(), listOf(CONTENT), emptyList())
         val now = render(other).profile()
         val mask = Mask(emptyList(), now.bins)
         // The toolbar is the first band and really is the same.
@@ -278,8 +277,8 @@ class ScreenReaderTest {
         val job = launch {
             reader.read(
                 frame, CONTENT, emptyList(),
-                recognize = { strips += it; fakeOcr(article, 0, it) },
-                onFirstStrip = { _, _ -> throw CancellationException("the page moved") },
+                recognize = { asked -> strips += asked; asked.flatMap { fakeOcr(article, 0, it) } },
+                early = { _, _, _ -> throw CancellationException("the page moved") },
             )
         }
         job.join()
@@ -292,8 +291,8 @@ class ScreenReaderTest {
         second = launch {
             reader.read(
                 frame, CONTENT, emptyList(),
-                recognize = { strips += it; fakeOcr(article, 0, it) },
-                onFirstStrip = { _, _ -> second.cancel(); },
+                recognize = { asked -> strips += asked; asked.flatMap { fakeOcr(article, 0, it) } },
+                early = { _, _, _ -> second.cancel(); false },
             )
         }
         yield()
@@ -315,8 +314,8 @@ class ScreenReaderTest {
         reader.forget()
         reader.read(
             render(article, 0).profile(), CONTENT, emptyList(),
-            recognize = { reader.forget(); fakeOcr(article, 0, it) },
-            onFirstStrip = { _, _ -> },
+            recognize = { asked -> reader.forget(); asked.flatMap { fakeOcr(article, 0, it) } },
+            early = { _, _, _ -> false },
         )
         assertNull(reader.run(article, 0).result.dy)
     }
@@ -326,7 +325,7 @@ class ScreenReaderTest {
         val reader = ScreenReader()
         reader.run(article, 0)
         val small = Frame(ByteArray(640 * 1600) { 250.toByte() }, 640, 1600).profile()
-        val plan = planReuse(small, ReadMemory(render(article).profile(), emptyList(), CONTENT, emptyList()), CONTENT, emptyList())
+        val plan = planReuse(small, ReadMemory(render(article).profile(), emptyList(), listOf(CONTENT), emptyList()), CONTENT, emptyList())
         assertEquals(ReusePlan.Full("size"), plan)
     }
 
@@ -408,6 +407,6 @@ class ScreenReaderTest {
     @Test
     fun `controls and content rows are mapped to capture pixels`() {
         assertEquals(Strip(48, 1534), CONTENT)
-        assertEquals(listOf(SelRect(618, 598, 722, 702)), toCapture(SIZE, listOf(SelRect(930, 900, 1080, 1050))))
+        assertEquals(listOf(SelRect(612, 592, 728, 708)), toCapture(SIZE, listOf(SelRect(930, 900, 1080, 1050))))
     }
 }

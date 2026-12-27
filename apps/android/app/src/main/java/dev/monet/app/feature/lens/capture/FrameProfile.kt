@@ -8,18 +8,26 @@ internal const val BIN_WIDTH = 16
 /** A bin whose pixels span no more than this much luma, along one row, holds no text. */
 private const val FLAT_RANGE = 16
 
+/** The right edge is left out of every comparison: a scrollbar lives there and moves on its own. */
+private const val SCROLLBAR_WIDTH = 16
+
 /**
- * A compact picture of one captured frame: for every row, the mean luma of each [BIN_WIDTH] column
- * bin (smoothed over three rows, so a shift by a fraction of a pixel changes little) and the span
- * of luma inside it. It is what two frames are compared by, and where blank rows are found.
+ * One captured frame as luma, with a summary of every row: the mean of each [BIN_WIDTH] column bin
+ * (smoothed over three rows) to search for a scroll with, and the span of luma inside it, which
+ * says where the blank rows are. The last [SCROLLBAR_WIDTH] columns are not summarised.
  */
 class FrameProfile private constructor(
     val width: Int,
     val height: Int,
+    private val luma: ByteArray,
     private val mean: FloatArray,
     private val range: ByteArray,
 ) {
-    val bins: Int = binsFor(width)
+    /** Columns that take part in comparisons. */
+    val usableWidth: Int = usable(width)
+    val bins: Int = binsFor(usableWidth)
+
+    fun luma(row: Int, x: Int): Int = luma[row * width + x].toInt() and 0xFF
 
     fun mean(row: Int, bin: Int): Float = mean[row * bins + bin]
 
@@ -36,40 +44,45 @@ class FrameProfile private constructor(
 
     fun isFlat(row: Int, bin: Int): Boolean = range(row, bin) <= FLAT_RANGE
 
-    /** Collects the rows of a frame, top to bottom. */
+    /** Collects the rows of a frame. */
     class Builder(private val width: Int, private val height: Int) {
-        private val bins = binsFor(width)
+        private val compared = usable(width)
+        private val bins = binsFor(compared)
+        private val luma = ByteArray(width * height)
         private val raw = FloatArray(bins * height)
         private val ranges = ByteArray(bins * height)
 
         /** [pixels] holds row [y] as ARGB, starting at [offset]. */
-        fun addArgbRow(y: Int, pixels: IntArray, offset: Int) = addRow(y) { x ->
-            val p = pixels[offset + x]
-            (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
+        fun addArgbRow(y: Int, pixels: IntArray, offset: Int) {
+            val row = y * width
+            for (x in 0 until width) {
+                val p = pixels[offset + x]
+                luma[row + x] = ((((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8).toByte()
+            }
+            summarise(y)
         }
 
-        fun addRow(y: Int, luma: (x: Int) -> Int) {
+        fun addRow(y: Int, value: (x: Int) -> Int) {
+            for (x in 0 until width) luma[y * width + x] = value(x).toByte()
+            summarise(y)
+        }
+
+        private fun summarise(y: Int) {
             for (bin in 0 until bins) {
                 var sum = 0
                 var lowest = 255
                 var highest = 0
                 val start = bin * BIN_WIDTH
-                val end = binEnd(bin)
+                val end = minOf(start + BIN_WIDTH, compared)
                 for (x in start until end) {
-                    val v = luma(x)
+                    val v = luma[y * width + x].toInt() and 0xFF
                     sum += v
                     if (v < lowest) lowest = v
                     if (v > highest) highest = v
                 }
-                set(y, bin, sum.toFloat() / (end - start), highest - lowest)
+                raw[y * bins + bin] = sum.toFloat() / (end - start)
+                ranges[y * bins + bin] = (highest - lowest).toByte()
             }
-        }
-
-        private fun binEnd(bin: Int): Int = minOf((bin + 1) * BIN_WIDTH, width)
-
-        private fun set(y: Int, bin: Int, value: Float, range: Int) {
-            raw[y * bins + bin] = value
-            ranges[y * bins + bin] = range.toByte()
         }
 
         fun build(): FrameProfile {
@@ -82,11 +95,13 @@ class FrameProfile private constructor(
                     smooth[here + bin] = (raw[above + bin] + 2f * raw[here + bin] + raw[below + bin]) / 4f
                 }
             }
-            return FrameProfile(width, height, smooth, ranges)
+            return FrameProfile(width, height, luma, smooth, ranges)
         }
     }
 
-    companion object {
+    private companion object {
+        fun usable(width: Int): Int = if (width > 4 * SCROLLBAR_WIDTH) width - SCROLLBAR_WIDTH else width
+
         fun binsFor(width: Int): Int = (width + BIN_WIDTH - 1) / BIN_WIDTH
     }
 }

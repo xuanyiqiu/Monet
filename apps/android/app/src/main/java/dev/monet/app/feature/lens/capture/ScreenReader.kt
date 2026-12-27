@@ -12,6 +12,8 @@ import kotlinx.coroutines.ensureActive
 /** A gap this tall (capture pixels) almost certainly separates paragraphs: the best place to cut. */
 private const val LARGE_GAP = 24
 private const val MIN_GAP = 2
+/** The bubble casts a shadow a little beyond its window. */
+private const val CONTROL_MARGIN = 8
 private const val EARLIEST_CUT = 0.2f
 private const val AIMED_CUT = 1f / 3
 private const val LATEST_CUT = 0.55f
@@ -44,6 +46,29 @@ data class ScreenRead(
     val rows: Int,
 )
 
+/** Blank rows put between strips that share one OCR call. */
+internal const val SEAM = 24
+
+/** How far an OCR box may reach past its strip into a seam. */
+private const val SEAM_SLACK = 8
+
+/** A strip and the row it starts at in the stacked picture. */
+data class Placed(val strip: Strip, val at: Int)
+
+/** Stacks [strips] into one picture, [SEAM] rows apart, so that they cost one OCR call. */
+fun stack(strips: List<Strip>): List<Placed> {
+    var at = 0
+    return strips.map { Placed(it, at).also { placed -> at = placed.at + it.height + SEAM } }
+}
+
+/** Lines found on the stacked picture, back in frame rows. One that straddles a seam is dropped. */
+fun unstack(lines: List<ScreenLine>, placed: List<Placed>): List<ScreenLine> = lines.mapNotNull { line ->
+    val home = placed.firstOrNull { line.top >= it.at - SEAM_SLACK && line.bottom <= it.at + it.strip.height + SEAM_SLACK }
+        ?: return@mapNotNull null
+    val move = home.strip.top - home.at
+    line.copy(top = line.top + move, bottom = line.bottom + move)
+}
+
 /**
  * Reads frames into lines, doing as little OCR as is safe: after a scroll only what is new on screen
  * is recognized, and a full read delivers the top of the screen before the rest.
@@ -71,45 +96,68 @@ class ScreenReader {
     /**
      * @param area the content rows of the frame; nothing outside them is recognized.
      * @param mask areas covered by the Lens's own controls, in capture pixels.
-     * @param recognize OCR on one strip, returning lines in frame coordinates.
-     * @param onFirstStrip on a full read, gets the lines above the cut row before the rest is
-     *   recognized. Cancelling the caller there, or during OCR, skips what is left.
+     * @param recognize OCR on some strips in one call, returning lines in frame coordinates. It should
+     *   return what it found even when the caller was cancelled meanwhile: that is kept for later.
+     * @param early asked with the lines known so far and the row down to which nothing is missing,
+     *   before the rest is recognized. With [probe] set it only says whether it would show them.
+     *   Returns whether they were (or would be) shown.
+     * @param onPlan told what is going to be done, before any OCR.
      */
     suspend fun read(
         profile: FrameProfile,
         area: Strip,
         mask: List<SelRect>,
-        recognize: suspend (Strip) -> List<ScreenLine>,
-        onFirstStrip: suspend (lines: List<ScreenLine>, cut: Int) -> Unit,
+        recognize: suspend (List<Strip>) -> List<ScreenLine>,
+        early: suspend (lines: List<ScreenLine>, known: Int, probe: Boolean) -> Boolean,
+        onPlan: (ReusePlan, millis: Long) -> Unit = { _, _ -> },
     ): ScreenRead {
         val (before, since) = snapshot()
+        val started = System.nanoTime()
         val plan = planReuse(profile, before, area, mask)
+        onPlan(plan, (System.nanoTime() - started) / 1_000_000)
 
-        suspend fun recognizeIn(strip: Strip): List<ScreenLine> {
+        val partial = plan as? ReusePlan.Partial
+        val cut = if (partial == null) firstStripCut(profile, mask, area) else null
+        val pending = when {
+            partial != null -> partial.strips
+            cut != null -> listOf(Strip(area.top, cut), Strip(cut, area.bottom))
+            else -> listOf(area)
+        }.toMutableList()
+        val rows = pending.sumOf { it.height }
+        val known = partial?.reused.orEmpty().toMutableList()
+
+        fun lines() = known.sortedWith(compareBy({ it.top }, { it.left })).map { it.toLine() }
+
+        suspend fun recognizeNow(strips: List<Strip>) {
             currentCoroutineContext().ensureActive()
-            // The crop may be taller than the strip; whatever is centred outside it is not its business.
-            return recognize(strip).filter { it in strip }
+            // A crop may be taller than its strip; whatever is centred outside is not its business.
+            val found = recognize(strips).filter { line -> strips.any { line in it } }
+            known += found.map(KeptLine::of)
+            pending.removeAll(strips)
+            keep(ReadMemory(profile, known.toList(), complement(area, pending), mask), since)
+            currentCoroutineContext().ensureActive()
         }
 
-        fun finish(kept: List<KeptLine>, dy: Int?, reused: Int, rows: Int): ScreenRead {
-            val sorted = kept.sortedWith(compareBy({ it.top }, { it.left }))
-            keep(ReadMemory(profile, sorted, area, mask), since)
-            return ScreenRead(sorted.map { it.toLine() }, dy, reused, rows)
+        if (partial == null) {
+            if (cut != null) {
+                recognizeNow(listOf(pending.first()))
+                early(lines(), cut, false)
+            }
+        } else if (pending.isNotEmpty()) {
+            // What is unchanged may be enough to show already. If only a strip above is in the way,
+            // read that one alone first.
+            val shown = early(lines(), pending.first().top, false)
+            if (!shown && pending.size > 1 && early(lines(), pending[1].top, true)) {
+                recognizeNow(listOf(pending.first()))
+                early(lines(), pending.first().top, false)
+            }
         }
+        if (pending.isNotEmpty()) recognizeNow(pending.toList())
 
-        if (plan is ReusePlan.Partial) {
-            val fresh = plan.strips.flatMap { recognizeIn(it) }
-            return finish(plan.reused + fresh.map(KeptLine::of), plan.dy, plan.reused.size, plan.strips.sumOf { it.height })
-        }
-
-        val cut = firstStripCut(profile, mask, area)
-            ?: return finish(recognizeIn(area).map(KeptLine::of), null, 0, area.height)
-        val first = Strip(area.top, cut)
-        val top = recognizeIn(first)
-        keep(ReadMemory(profile, top.map(KeptLine::of), first, mask), since)
-        onFirstStrip(top, cut)
-        val rest = recognizeIn(Strip(cut, area.bottom))
-        return finish((top + rest).map(KeptLine::of), null, 0, area.height)
+        val all = lines()
+        // Also after a read with nothing to recognize: the next one compares with this frame.
+        keep(ReadMemory(profile, known.toList(), listOf(area), mask), since)
+        return ScreenRead(all, partial?.dy, partial?.reused?.size ?: 0, rows)
     }
 }
 
@@ -160,9 +208,9 @@ fun contentStrip(size: CaptureSize, contentTop: Int, contentBottom: Int): Strip 
 /** Screen rectangles of the Lens's controls in capture pixels, grown a little for resampling. */
 fun toCapture(size: CaptureSize, regions: List<SelRect>): List<SelRect> = regions.map {
     SelRect(
-        (it.left / size.scaleX).toInt() - 2,
-        (it.top / size.scaleY).toInt() - 2,
-        kotlin.math.ceil(it.right / size.scaleX).toInt() + 2,
-        kotlin.math.ceil(it.bottom / size.scaleY).toInt() + 2,
+        (it.left / size.scaleX).toInt() - CONTROL_MARGIN,
+        (it.top / size.scaleY).toInt() - CONTROL_MARGIN,
+        kotlin.math.ceil(it.right / size.scaleX).toInt() + CONTROL_MARGIN,
+        kotlin.math.ceil(it.bottom / size.scaleY).toInt() + CONTROL_MARGIN,
     )
 }
