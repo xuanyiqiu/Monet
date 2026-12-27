@@ -40,6 +40,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -196,62 +198,64 @@ fun SnapSlider(
     var dragFraction by remember { mutableStateOf<Float?>(null) }
     val rest by animateFloatAsState(index / (stops - 1f), tween(MOTION_MS, easing = LinearOutSlowInEasing), label = "slider")
     val thumb = 10.dp
-    Canvas(
-        modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .semantics(mergeDescendants = true) {
-                contentDescription = label
-                stateDescription = valueText
-                progressBarRangeInfo = ProgressBarRangeInfo(index.toFloat(), 0f..(stops - 1f), stops - 2)
-                setProgress { value ->
-                    val next = value.roundToInt().coerceIn(0, stops - 1)
-                    if (next != current) change(next)
-                    true
-                }
-            }
-            .pointerInput(stops) {
-                detectTapGestures { at ->
-                    val next = (fractionAt(at.x, size.width.toFloat(), thumb.toPx()) * (stops - 1)).roundToInt()
-                    if (next != current) {
-                        tick()
-                        change(next)
+    // Left to right in every language: the touches below are measured from the left.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Canvas(
+            modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = label
+                    stateDescription = valueText
+                    progressBarRangeInfo = ProgressBarRangeInfo(index.toFloat(), 0f..(stops - 1f), stops - 2)
+                    setProgress { value ->
+                        val next = value.roundToInt().coerceIn(0, stops - 1)
+                        if (next != current) change(next)
+                        true
                     }
                 }
-            }
-            .pointerInput(stops) {
-                var last = 0
-                detectHorizontalDragGestures(
-                    onDragStart = { last = current },
-                    onDragEnd = { dragFraction = null },
-                    onDragCancel = { dragFraction = null },
-                ) { pointer, _ ->
-                    pointer.consume()
-                    val fraction = fractionAt(pointer.position.x, size.width.toFloat(), thumb.toPx())
-                    dragFraction = fraction
-                    val next = (fraction * (stops - 1)).roundToInt()
-                    if (next != last) {
-                        last = next
-                        tick()
-                        change(next)
+                .pointerInput(stops) {
+                    detectTapGestures { at ->
+                        val next = (fractionAt(at.x, size.width.toFloat(), thumb.toPx()) * (stops - 1)).roundToInt()
+                        if (next != current) {
+                            tick()
+                            change(next)
+                        }
                     }
                 }
-            },
-    ) {
-        val r = thumb.toPx()
-        val y = size.height / 2
-        val span = size.width - 2 * r
-        val rtl = layoutDirection == LayoutDirection.Rtl
-        fun x(fraction: Float) = r + span * (if (rtl) 1 - fraction else fraction)
-        val at = dragFraction ?: rest
-        drawLine(c.surfaceSunken, Offset(r, y), Offset(size.width - r, y), 4.dp.toPx(), StrokeCap.Round)
-        drawLine(c.seal, Offset(x(0f), y), Offset(x(at), y), 4.dp.toPx(), StrokeCap.Round)
-        for (i in 0 until stops) {
-            val stop = i / (stops - 1f)
-            drawCircle(if (stop <= at) c.seal else c.inkFaint, 2.5.dp.toPx(), Offset(x(stop), y))
+                .pointerInput(stops) {
+                    var last = 0
+                    detectHorizontalDragGestures(
+                        onDragStart = { last = current },
+                        onDragEnd = { dragFraction = null },
+                        onDragCancel = { dragFraction = null },
+                    ) { pointer, _ ->
+                        pointer.consume()
+                        val fraction = fractionAt(pointer.position.x, size.width.toFloat(), thumb.toPx())
+                        dragFraction = fraction
+                        val next = (fraction * (stops - 1)).roundToInt()
+                        if (next != last) {
+                            last = next
+                            tick()
+                            change(next)
+                        }
+                    }
+                },
+        ) {
+            val r = thumb.toPx()
+            val y = size.height / 2
+            val span = size.width - 2 * r
+            fun x(fraction: Float) = r + span * fraction
+            val at = dragFraction ?: rest
+            drawLine(c.surfaceSunken, Offset(r, y), Offset(size.width - r, y), 4.dp.toPx(), StrokeCap.Round)
+            drawLine(c.seal, Offset(x(0f), y), Offset(x(at), y), 4.dp.toPx(), StrokeCap.Round)
+            for (i in 0 until stops) {
+                val stop = i / (stops - 1f)
+                drawCircle(if (stop <= at) c.seal else c.inkFaint, 2.5.dp.toPx(), Offset(x(stop), y))
+            }
+            drawCircle(c.surface, r, Offset(x(at), y))
+            drawCircle(c.seal, r - 1.dp.toPx(), Offset(x(at), y), style = Stroke(2.dp.toPx()))
         }
-        drawCircle(c.surface, r, Offset(x(at), y))
-        drawCircle(c.seal, r - 1.dp.toPx(), Offset(x(at), y), style = Stroke(2.dp.toPx()))
     }
 }
 

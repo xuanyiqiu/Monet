@@ -199,13 +199,14 @@ class LensService : Service() {
         if (!started) return
         val size = host.displaySize()
         if (size == displaySize) return
+        // A drag is ended while the old size still stands: its side is chosen from where it was.
+        touch.cancel()
+        touch.stopGlide()
         displaySize = size
         capturer?.resizeToDisplay()
         select.close()
         reading.onDisplayChanged()
         // Keep the bubble on its edge of the new screen, collapsed.
-        touch.cancel()
-        touch.stopGlide()
         expanded = false
         val bounds = bubbleBounds()
         bubbleParams.width = host.px(BubbleSlot)

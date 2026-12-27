@@ -122,6 +122,42 @@ fun reanchorIndex(units: List<ReadingUnit>, history: ReadHistory, skip: Set<Stri
     return if (index < 0) units.size else index
 }
 
+/** Two readings of a line may differ a little; this much of their letter pairs must be shared. */
+private const val SAME_TEXT_SIMILARITY = 0.6f
+
+/**
+ * Where a page read again without having scrolled resumes: the first unit lying where [previous]
+ * was (the first active one) and saying much the same. The units may have been grouped differently
+ * and the OCR may read a letter differently. Null when there is none, as after a scroll.
+ */
+fun keptStep(previous: ReadingUnit, units: List<ReadingUnit>): Int? {
+    val old = matchKey(previous.text)
+    if (old.isEmpty()) return null
+    val index = units.indexOfFirst { unit ->
+        overlapsMostly(unit.bounds, previous.bounds) && saysMuchTheSame(matchKey(unit.text), old)
+    }
+    return index.takeIf { it >= 0 }
+}
+
+/** Half of the smaller box lies in the other. */
+private fun overlapsMostly(a: SelRect, b: SelRect): Boolean {
+    val width = min(a.right, b.right) - max(a.left, b.left)
+    val height = min(a.bottom, b.bottom) - max(a.top, b.top)
+    if (width <= 0 || height <= 0) return false
+    fun area(r: SelRect) = (r.right - r.left).toLong() * (r.bottom - r.top)
+    return 2L * width * height >= min(area(a), area(b))
+}
+
+private fun saysMuchTheSame(a: String, b: String): Boolean {
+    if (a.isEmpty()) return false
+    // One holds the other when lines were grouped differently, or partly hidden.
+    if (a in b || b in a) return true
+    val first = a.windowed(2).toSet()
+    val second = b.windowed(2).toSet()
+    if (first.isEmpty() || second.isEmpty()) return false
+    return 2f * first.count { it in second } / (first.size + second.size) >= SAME_TEXT_SIMILARITY
+}
+
 /** Drops text lines that sit under one of the Lens's own windows (the bubble, an open pill). */
 fun excludeRegions(lines: List<ScreenLine>, regions: List<SelRect>): List<ScreenLine> =
     if (regions.isEmpty()) lines else lines.filterNot { line ->

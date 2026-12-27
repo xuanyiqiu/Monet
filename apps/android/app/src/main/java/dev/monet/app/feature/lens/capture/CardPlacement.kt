@@ -13,6 +13,13 @@ fun cardAtTop(highlightBounds: SelRect, screenHeight: Int, cardHeight: Int): Boo
 /** Where the card goes and how tall it may get before it scrolls, in pixels. */
 data class CardSlot(val atTop: Boolean, val maxHeight: Int)
 
+/** The area the highlight of [boxes] takes, each grown by [around] above and below; null without any. */
+fun highlightOf(boxes: List<SelRect>, around: Int): SelRect? = if (boxes.isEmpty()) {
+    null
+} else {
+    SelRect(boxes.minOf { it.left }, boxes.minOf { it.top } - around, boxes.maxOf { it.right }, boxes.maxOf { it.bottom } + around)
+}
+
 /**
  * The slot of the card with the word details open: up to [maxHeight] in whichever strip beside the
  * highlight has room (the bottom one first), shrunk to that room so the text is never covered. It

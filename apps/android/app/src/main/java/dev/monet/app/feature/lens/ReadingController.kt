@@ -18,6 +18,7 @@ import dev.monet.app.core.settings.TtsSpeed
 import dev.monet.app.feature.detail.Speaker
 import dev.monet.app.feature.lens.capture.CardSlot
 import dev.monet.app.feature.lens.capture.openCardSlot
+import dev.monet.app.feature.lens.capture.highlightOf
 import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.feature.lens.capture.CaptureHold
 import dev.monet.app.feature.lens.capture.CaptureSize
@@ -49,6 +50,7 @@ import dev.monet.app.feature.lens.capture.dropChrome
 import dev.monet.app.feature.lens.capture.groupIntoBlocks
 import dev.monet.app.feature.lens.capture.interfaceUnitIds
 import dev.monet.app.feature.lens.capture.isReadable
+import dev.monet.app.feature.lens.capture.keptStep
 import dev.monet.app.feature.lens.capture.reanchorIndex
 import dev.monet.app.ui.theme.Spacing
 import kotlin.coroutines.cancellation.CancellationException
@@ -104,7 +106,7 @@ internal class ReadingController(
     private var bandView: View? = null
     private var cardView: View? = null
     private var cardParams: WindowManager.LayoutParams? = null
-    private var cardIsAtTop = false
+    private var cardIsAtTop by mutableStateOf(false)
     /** The height of the card with the details closed, the one its placement goes by. */
     private var closedCardHeightPx = 0
 
@@ -167,6 +169,7 @@ internal class ReadingController(
         hold = null
         reread.clear()
         reader.forget()
+        gate.reset()
         partial = false
         removeWindows()
         speaker?.shutdown()
@@ -295,7 +298,7 @@ internal class ReadingController(
                     analyse(cap, regions, contentTop, navBar, topBand, stats) { units, knownTexts, probe ->
                         withContext(Dispatchers.Main.immediate) {
                             markPrevious()
-                            val would = !shownEarly && show(units, fresh, complete = false, knownTexts = knownTexts, probe = probe)
+                            val would = !shownEarly && show(units, fresh, complete = false, dy = stats.dy, knownTexts = knownTexts, probe = probe)
                             if (would && !probe) {
                                 shownEarly = true
                                 stats.shown()
@@ -324,7 +327,7 @@ internal class ReadingController(
                     return@launch
                 }
                 markPrevious()
-                show(units, fresh, complete = true)
+                show(units, fresh, complete = true, dy = stats.dy)
                 stats.shown()
             } catch (e: CancellationException) {
                 throw e
@@ -349,6 +352,8 @@ internal class ReadingController(
         units: List<ReadingUnit>,
         fresh: Boolean,
         complete: Boolean,
+        /** Rows the page moved since the last read, when that is known. */
+        dy: Int?,
         knownTexts: List<String> = emptyList(),
         probe: Boolean = false,
     ): Boolean {
@@ -356,8 +361,14 @@ internal class ReadingController(
         val target = settings.targetLang
         val source = settings.sourceLang
         // A fresh pass has an empty history, so it starts on the first unit that is not interface text.
+        // A page that did not scroll (the bubble moved, say) keeps its step.
+        val previous = if (fresh || (dy != null && dy != 0)) null else ui?.session?.active?.firstOrNull()
+        val kept = previous?.let { keptStep(it, units) }
         val index = if (complete) {
-            reanchorIndex(units, history, interfaceUnitIds(units, target, source))
+            kept ?: reanchorIndex(units, history, interfaceUnitIds(units, target, source))
+        } else if (previous != null && (kept != null || dy == 0)) {
+            // Wait for the rest of the screen rather than start somewhere else.
+            kept?.takeIf { units.size - it >= settings.linesPerStep } ?: return false
         } else {
             firstStripStart(units, knownTexts, history, settings.linesPerStep, target, source) ?: return false
         }
@@ -386,6 +397,9 @@ internal class ReadingController(
         setHidden(false)
         publish()
         requestTranslations()
+        // The page moved before there was anything to hide, so that movement was not followed: the
+        // gate would wait for it for ever. Follow it now.
+        if (gate.isMoving) onMoving()
         return true
     }
 
@@ -673,6 +687,7 @@ internal class ReadingController(
                     state = state,
                     actions = actions,
                     maxHeight = (cardMaxPx / density).dp,
+                    anchorBottom = !cardIsAtTop,
                     onHeight = { h ->
                         if (!state.detailsOpen && h != closedCardHeightPx) {
                             closedCardHeightPx = h
@@ -710,17 +725,12 @@ internal class ReadingController(
         val (_, height) = host.displaySize()
         val margin = host.px(Margin)
         val navBar = host.navigationBarPx()
-        val bounds = if (active.isEmpty()) {
-            null
-        } else {
-            SelRect(active.minOf { it.bounds.left }, active.minOf { it.bounds.top }, active.maxOf { it.bounds.right }, active.maxOf { it.bounds.bottom })
-        }
+        val boxes = active.map { it.bounds }
         val closedMax = (height * CARD_MAX_HEIGHT_FRACTION).toInt()
         val slot = if (state.detailsOpen) {
-            // The highlight reaches a little past the text.
-            val around = host.px(HIGHLIGHT_INFLATE) + host.px(HIGHLIGHT_EDGE)
             openCardSlot(
-                highlight = bounds?.let { SelRect(it.left, it.top - around, it.right, it.bottom + around) },
+                // The highlight reaches a little past the text.
+                highlight = highlightOf(boxes, around = host.px(HIGHLIGHT_INFLATE) + host.px(HIGHLIGHT_EDGE)),
                 screenHeight = height,
                 topInset = host.statusBarPx(),
                 bottomInset = navBar,
@@ -730,8 +740,13 @@ internal class ReadingController(
                 fallbackHeight = closedMax,
             )
         } else {
+            val bounds = highlightOf(boxes, around = 0)
             val reserve = max(closedCardHeightPx, host.px(CARD_MIN_RESERVE)) + navBar + margin
             CardSlot(bounds != null && cardAtTop(bounds, height, reserve), closedMax)
+        }
+        // Numbers only: what the card was placed by.
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "card open=${state.detailsOpen} screen=$height nav=$navBar boxes=${boxes.map { "${it.top}-${it.bottom}" }} top=${slot.atTop} max=${slot.maxHeight}")
         }
         var changed = slot.maxHeight != cardMaxPx
         cardMaxPx = slot.maxHeight

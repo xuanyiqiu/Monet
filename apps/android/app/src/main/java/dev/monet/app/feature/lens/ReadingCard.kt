@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -27,6 +27,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +63,10 @@ import dev.monet.app.R
 import dev.monet.app.core.ui.asString
 import dev.monet.app.core.ui.uiText
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import dev.monet.app.feature.detail.rubyText
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +125,8 @@ internal val CARD_DETAILS_MIN_ALPHA = minCardAlpha(INK_LIGHT_THEME, CARD_TEXT_CO
 /** The width a meaning gets under its word, at text scale 1 and font scale 1. */
 private val GLOSS_WIDTH = 64.sp
 
+private const val REVEAL_MS = 180
+
 /**
  * A short, clean card for the active units: their translations, the progress and previous / next /
  * close. Tapping a translation opens its details. It scrolls past [maxHeight], which also keeps it
@@ -127,6 +139,8 @@ fun ReadingCard(
     maxHeight: Dp,
     modifier: Modifier = Modifier,
     onHeight: (Int) -> Unit = {},
+    /** The card's window is held by its bottom edge, so that is where the content must stay. */
+    anchorBottom: Boolean = false,
 ) {
     val t = Monet.type
     val session = state.session
@@ -134,14 +148,24 @@ fun ReadingCard(
     // A new step starts at the top of its text, not where the previous one was scrolled to.
     // Lazy, so a long step with details open only draws the lines in sight.
     val list = remember(session.index, session.linesPerStep) { LazyListState() }
+    // The window takes its new size at once; only what appears inside it moves. Zero scale
+    // ("remove animations") finishes this at once.
+    val still = LocalInspectionMode.current
+    val reveal = remember(state.detailsOpen) { Animatable(if (still) 1f else 0f) }
+    LaunchedEffect(reveal) { if (state.detailsOpen) reveal.animateTo(1f, tween(REVEAL_MS)) }
+    val view = LocalView.current
     val alpha = if (state.detailsOpen) max(state.cardAlpha, CARD_DETAILS_MIN_ALPHA) else state.cardAlpha
     Column(
         modifier
             .fillMaxWidth()
+            // Compose may draw a new size one frame before the window has it. Held by the window's
+            // own edge, that frame still shows the bottom row where it belongs.
+            .drawWithContent {
+                val gap = if (anchorBottom && view.height > 0) view.height - size.height else 0f
+                translate(top = gap) { this@drawWithContent.drawContent() }
+            }
             .shadow(2.dp, shape)
             .background(CardSurface.copy(alpha = alpha), shape)
-            // Follows "remove animations". The height above is the one it is heading to.
-            .animateContentSize(tween(200))
             .onSizeChanged { onHeight(it.height) }
             .heightIn(max = maxHeight)
             .padding(start = Spacing.x4, end = Spacing.x2, top = Spacing.x3, bottom = Spacing.x1),
@@ -163,7 +187,11 @@ fun ReadingCard(
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
                     CardLine(unit, text, state.textScale, actions)
                     if (state.detailsOpen && text is ChipText.Text) {
-                        CardDetails(text, state.pinyinStyle, state.textScale, actions.onSpeak)
+                        val appear = Modifier.graphicsLayer {
+                            this.alpha = reveal.value
+                            translationY = (1f - reveal.value) * Spacing.x2.toPx()
+                        }
+                        CardDetails(text, state.pinyinStyle, state.textScale, actions.onSpeak, appear)
                     }
                 }
             }
@@ -220,22 +248,49 @@ private fun CardLine(unit: ReadingUnit, text: ChipText, scale: Float, actions: R
 
 /** Each word with its reading and meaning, then the line's expressions. */
 @Composable
-private fun CardDetails(line: ChipText.Text, style: PinyinStyle, scale: Float, onSpeak: (String, Lang) -> Unit) {
+private fun CardDetails(
+    line: ChipText.Text,
+    style: PinyinStyle,
+    scale: Float,
+    onSpeak: (String, Lang) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val packed = line.details ?: return
     // Unpacked once per line shown, not on every update of the card.
     val details = remember(packed) { packed.unpack() } ?: return
     val underline = remember(details) {
         underlineByToken(details.tokens.size, details.expressions.map { Triple(it.tokenStart, it.tokenEnd, it.kind) })
     }
-    val glossWidth = with(LocalDensity.current) { GLOSS_WIDTH.toDp() }
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
+    val density = LocalDensity.current
+    val glossWidth = with(density) { GLOSS_WIDTH.toDp() }
+    val hasReadings = remember(details, style) { details.tokens.any { rubyText(it, details.lang, style, CardColors).isNotEmpty() } }
+    // Decided when the line is first drawn and kept, so nothing moves afterwards: two rows while the
+    // meanings are awaited, else one when they all fit in it.
+    val measurer = rememberTextMeasurer()
+    val glossStyle = Monet.type.ruby.scaled(scale)
+    val glossRows = rememberSaveable(line.value, scale) {
+        val width = Constraints(maxWidth = with(density) { (glossWidth * scale).roundToPx() })
+        val fits = details.tokens.all { token ->
+            val gloss = token.gloss
+            gloss == null || measurer.measure(gloss, glossStyle, constraints = width).lineCount <= 1
+        }
+        if (line.awaitingGlosses || !fits) 2 else 1
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
         Breakdown(
             details.tokens,
             details.lang,
             style,
             underline,
             onSpeakToken = { onSpeak(it, details.lang) },
-            look = BreakdownLook(CardColors, scale, glossWidth, showGlosses = showsGlosses(packed, line.awaitingGlosses)),
+            look = BreakdownLook(
+                CardColors,
+                scale,
+                glossWidth,
+                showGlosses = showsGlosses(packed, line.awaitingGlosses),
+                showReadings = hasReadings,
+                glossRows = glossRows,
+            ),
         )
         details.expressions.forEach { ExpressionRow(it, scale) }
     }

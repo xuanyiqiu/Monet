@@ -220,6 +220,10 @@ internal class BreakdownLook(
     val scale: Float = 1f,
     val glossWidth: Dp? = null,
     val showGlosses: Boolean = true,
+    /** False when no word of the line has a reading: no row is kept for it. */
+    val showReadings: Boolean = true,
+    /** How many rows the [glossWidth] box has. */
+    val glossRows: Int = 2,
 )
 
 /** The words of a text as a flow of cells: reading on top, the word, its meaning below. */
@@ -278,7 +282,9 @@ private fun TokenCell(
             .padding(horizontal = Spacing.x1),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(ruby, style = (if (lang == Lang.ZH) t.ruby else t.ipa).scaled(look.scale), textAlign = TextAlign.Center, color = c.inkMuted)
+        if (look.showReadings) {
+            Text(ruby, style = (if (lang == Lang.ZH) t.ruby else t.ipa).scaled(look.scale), textAlign = TextAlign.Center, color = c.inkMuted)
+        }
         Text(
             token.text,
             style = (if (lang == Lang.ZH) t.hanzi.copy(fontSize = t.reading.fontSize * 1.2f) else t.reading).scaled(look.scale),
@@ -302,8 +308,8 @@ private fun TokenCell(
                 style = t.ruby.scaled(look.scale),
                 textAlign = TextAlign.Center,
                 color = c.inkFaint,
-                minLines = 2,
-                maxLines = 2,
+                minLines = look.glossRows,
+                maxLines = look.glossRows,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.width(glossWidth * look.scale).alpha(shown),
             )

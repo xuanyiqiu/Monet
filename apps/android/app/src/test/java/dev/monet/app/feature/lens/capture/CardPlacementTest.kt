@@ -60,6 +60,23 @@ class CardPlacementTest {
         assertTrue(alpha < 1f)
     }
 
+    /** A 1080x2400 phone at density 2.625: navigation bar 126 px, margin 31, highlight reach 15. */
+    private fun phoneSlot(vararg boxes: SelRect) = openCardSlot(
+        highlightOf(boxes.toList(), around = 15), 2400, topInset = 63, bottomInset = 126, margin = 31,
+        maxHeight = 1200, minHeight = 472, fallbackHeight = 840,
+    )
+
+    @Test
+    fun `the open card stops short of the lowest active unit, and is placed anew when the units change`() {
+        val third = SelRect(40, 765, 1000, 913)
+        val fourth = SelRect(40, 1051, 1000, 1123)
+        assertEquals(CardSlot(false, 1200), phoneSlot(third))
+        val slot = phoneSlot(third, fourth)
+        assertEquals(CardSlot(false, 1105), slot)
+        val cardTop = 2400 - 126 - 31 - slot.maxHeight
+        assertTrue(cardTop >= fourth.bottom + 15)
+    }
+
     @Test
     fun `card opacity never drops below what keeps the text readable`() {
         val floor = minCardAlpha(INK_LIGHT_THEME)
