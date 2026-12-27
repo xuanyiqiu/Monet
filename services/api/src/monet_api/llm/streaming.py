@@ -95,6 +95,8 @@ class Glosses:
     words: dict[int, list[str]]  # by line number; empty for a line that only has expressions to explain
     deliver: Callable[[int, str], bool]  # a row; False: the line still wants some
     translated: Callable[[], None]  # no more translations will come from this run
+    # a call ended normally: what these of its lines still lack, the model left out
+    finished: Callable[[frozenset[int]], None]
 
 
 @dataclass(eq=False, slots=True)
@@ -296,7 +298,9 @@ class LineStreamer:
             glossing.remove(a)
             if isinstance(error, LLMRateLimited):
                 self._cool(a.provider, error)
-            if error:
+            if not error:
+                glosses.finished(a.asked)
+            else:
                 log.warning(
                     "stream %s/%s lost word meanings: %s",
                     a.provider.name,
@@ -372,6 +376,8 @@ class LineStreamer:
                 if moved_on:
                     glossing.append(a)
                 if error is None:
+                    if glosses and ended:
+                        glosses.finished(a.asked)
                     if missing and not asked_again and not running and calls < self.max_calls:
                         asked_again = True
                         healthy = [q for q in order if self._ready(q)]
