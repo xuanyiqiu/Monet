@@ -156,7 +156,7 @@ async def test_5_depth_selects_model_order():
 def test_settings_defaults():
     s = Settings(_env_file=None)
     assert s.llm_fast_models[0] == "gemini-3.1-flash-lite"
-    assert (s.llm_hedge_after_fast_s, s.llm_hedge_after_s) == (2.5, 4.0)
+    assert (s.llm_hedge_after_fast_s, s.llm_hedge_after_s) == (1.5, 4.0)
     assert (s.llm_deadline_fast_s, s.llm_deadline_full_s) == (10.0, 20.0)
     assert (s.llm_unhealthy_cooldown_s, s.lines_per_llm_call) == (30.0, 10)
 
@@ -525,3 +525,184 @@ def test_a20_compat_base_url_must_be_https_or_local(url, kept, caplog):
     assert (len(chain.providers) == 3) is kept
     assert sum("skipped" in r.message for r in caplog.records) == (0 if kept else 1)
     assert "C" not in [r.getMessage() for r in caplog.records]
+
+
+# ---- A-21: hung fast requests (seconds scaled down: hedge 0.05, deadline 0.4, so "unanswered" is 0.2) ----
+
+HANG = 30.0
+
+
+class Script:
+    """Fake model whose n-th call follows the n-th step (a delay or an error); the last step repeats."""
+
+    def __init__(self, model, *steps):
+        self.name, self.model, self.steps = "stub", model, steps or (0.0,)
+        self.starts: list[float] = []
+        self.inflight = 0
+
+    @property
+    def calls(self):
+        return len(self.starts)
+
+    async def complete_json(self, system, user):
+        step = self.steps[min(self.calls, len(self.steps) - 1)]
+        self.starts.append(time.monotonic())
+        self.inflight += 1
+        try:
+            if isinstance(step, Exception):
+                raise step
+            await asyncio.sleep(step)
+            return {"who": self.model}
+        finally:
+            self.inflight -= 1
+
+
+def _fast_chain(*models, **kw):
+    cfg = dict(
+        hedge_by_depth={"fast": 0.05},
+        deadline_by_depth={"fast": 0.4},
+        max_inflight_by_depth={"fast": 3},
+        same_model_first_by_depth={"fast": True},
+    )
+    return FallbackProvider(list(models), **{**cfg, **kw})
+
+
+async def _ask(chain, depth="fast"):
+    with depth_scope(depth):
+        return await chain.complete_json("s", "{}")
+
+
+def _cooling(chain, *models):
+    return [not chain._ready(m) for m in models]
+
+
+async def test_a21_hung_attempt_is_answered_by_a_duplicate_on_the_same_model():
+    a, b = Script("a", HANG, 0.0), Script("b")
+    kinds = []
+    chain = _fast_chain(a, b, on_hedge=kinds.append)
+    assert await _ask(chain) == {"who": "a"}
+    assert (a.calls, b.calls, kinds) == (2, 0, ["duplicate"])
+    assert _cooling(chain, a, b) == [False, False]
+
+
+async def test_a21_next_model_still_gets_a_chance_when_the_duplicate_hangs_too():
+    a, b = Script("a", HANG), Script("b")
+    kinds = []
+    chain = _fast_chain(a, b, on_hedge=kinds.append)
+    t = time.monotonic()
+    assert await _ask(chain) == {"who": "b"}
+    assert time.monotonic() - t < 0.3
+    assert (a.calls, b.calls, kinds) == (2, 1, ["duplicate", "next"])
+
+
+async def test_a21_in_flight_attempts_stay_within_the_limit():
+    models = [Script(n, HANG) for n in "abc"]
+    peak = 0
+
+    async def watch():
+        nonlocal peak
+        while True:
+            peak = max(peak, sum(m.inflight for m in models))
+            await asyncio.sleep(0.005)
+
+    w = asyncio.create_task(watch())
+    with pytest.raises(LLMError, match="deadline"):
+        await _ask(_fast_chain(*models))
+    w.cancel()
+    assert peak == 3 and [m.calls for m in models] == [2, 1, 0]
+    assert all(m.inflight == 0 for m in models)
+
+
+async def test_a21_deadline_spares_a_recently_successful_model():
+    a, b = Script("a", 0.0, HANG), Script("b", HANG)
+    chain = _fast_chain(a, b)
+    await _ask(chain)
+    with pytest.raises(LLMError, match="deadline"):
+        await _ask(chain)
+    assert _cooling(chain, a, b) == [False, True]  # b has no success to its name
+
+
+async def test_a21_deadline_cools_a_model_whose_last_success_is_old():
+    skew = [0.0]
+    a = Script("a", 0.0, HANG)
+    chain = _fast_chain(a, clock=lambda: time.monotonic() + skew[0])
+    await _ask(chain)
+    skew[0] = 31.0  # that success is now older than the cool-down window
+    with pytest.raises(LLMError, match="deadline"):
+        await _ask(chain)
+    assert _cooling(chain, a) == [True]
+
+
+async def test_a21_request_after_a_hang_starts_on_the_healthy_fast_model():
+    a, b, c = Script("a", 0.0, HANG, 0.0), Script("b", HANG), Script("c", busy())
+    chain = _fast_chain(a, b, c)
+    await _ask(chain)  # a is known good
+    await _ask(chain)  # a hangs once, its duplicate answers
+    calls = (a.calls, b.calls, c.calls)
+    assert await _ask(chain) == {"who": "a"}
+    assert (a.calls, b.calls, c.calls) == (calls[0] + 1, calls[1], calls[2])
+
+
+async def test_a21_slow_loser_twice_in_a_row_is_cooled():
+    # "slow" is first, never answers; "ok" wins after 0.25 s, so the loser ran past half the deadline
+    slow, ok = Script("slow", HANG), Script("ok", 0.25)
+    chain = _fast_chain(slow, ok, same_model_first_by_depth={}, max_inflight_by_depth={})
+    await _ask(chain)
+    assert _cooling(chain, slow) == [False]
+    await _ask(chain)
+    assert _cooling(chain, slow, ok) == [True, False]
+    await _ask(chain)
+    assert slow.calls == 2
+
+
+async def test_a21_a_success_between_slow_losses_resets_the_count():
+    slow, ok = Script("slow", HANG, 0.0, HANG), Script("ok", 0.25)
+    chain = _fast_chain(slow, ok, same_model_first_by_depth={}, max_inflight_by_depth={})
+    for _ in range(3):
+        await _ask(chain)
+    assert slow.calls == 3 and _cooling(chain, slow) == [False]
+
+
+async def test_a21_quickly_cancelled_loser_is_not_held_against_it():
+    a, b = Script("a", 0.08), Script("b", HANG)
+    chain = _fast_chain(a, b, same_model_first_by_depth={})
+    for _ in range(3):
+        await _ask(chain)  # b starts at 0.05 s and is cancelled about 0.03 s later
+    assert b.calls == 3 and _cooling(chain, b) == [False]
+
+
+async def test_a21_caller_cancellation_is_not_held_against_the_model():
+    a = Script("a", HANG)
+    chain = _fast_chain(a, deadline_by_depth={"fast": 0.2}, same_model_first_by_depth={})
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(_ask(chain), 0.15)
+    assert _cooling(chain, a) == [False]
+
+
+async def test_a21_429_does_not_duplicate_on_the_same_model():
+    a, b = Script("a", LLMRateLimited("q", 60)), Script("b", 0.08)
+    assert await _ask(_fast_chain(a, b)) == {"who": "b"}
+    assert a.calls == 1 and b.calls == 2  # the duplicate is for the slow model, b
+
+
+async def test_a21_full_depth_still_hedges_to_the_next_model_with_two_in_flight():
+    from monet_api.llm.factory import build_provider
+
+    s = Settings(llm_provider="gemini", llm_api_key="k", _env_file=None)
+    built = build_provider(s)
+    assert built.same_model_first_by_depth == {"fast": True, "full": False}
+    assert built.max_inflight_by_depth == {"fast": 3, "full": 2}
+
+    a, b, c = Script("a", HANG), Script("b", 0.15), Script("c")
+    chain = _fast_chain(
+        a,
+        b,
+        c,
+        hedge_by_depth={"full": 0.05},
+        deadline_by_depth={},
+        max_inflight_by_depth=built.max_inflight_by_depth,
+        same_model_first_by_depth=built.same_model_first_by_depth,
+    )
+    assert await _ask(chain, "full") == {"who": "b"}
+    assert (a.calls, b.calls, c.calls) == (1, 1, 0)

@@ -110,6 +110,11 @@ def build_provider(s: Settings, metrics: Metrics | None = None) -> LLMProvider:
             hedge_by_depth={"fast": s.llm_hedge_after_fast_s, "full": s.llm_hedge_after_s},
             deadline_by_depth={"fast": s.llm_deadline_fast_s, "full": s.llm_deadline_full_s},
             unhealthy_cooldown_s=s.llm_unhealthy_cooldown_s,
+            max_inflight_by_depth={"fast": s.llm_max_inflight_fast, "full": s.llm_max_inflight_full},
+            same_model_first_by_depth={
+                "fast": s.llm_hedge_same_model_fast,
+                "full": s.llm_hedge_same_model_full,
+            },
         )
     if s.llm_provider == "openai_compat":
         if not s.llm_base_url:
