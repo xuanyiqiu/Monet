@@ -9,7 +9,7 @@ Append newest at the bottom. Keep entries short: what was done, what's next, got
 - **Deploy target (2026-11-14, blocks the public deployment only).** The API is ready to ship as one container (docs/DEPLOY.md), but this machine has no personal cloud credentials: `gcloud` is signed in only as a work account (`…@robingen.com`, no project selected) and `gh` is not signed in. Nothing was deployed there. To publish, the user needs to choose: (1) the cloud account/project for the API (Cloud Run on a personal Google account, or another host); (2) a Supabase project (Postgres URL, JWT secret, Storage bucket) or an alternative for database, sign-in and file storage; (3) how the Android app is distributed (GitHub Release APK needs `gh auth login`; Play Store needs a developer account). Until then the "deployable" state is: Docker image builds and passes a smoke test, a signed release APK is produced locally, and deployment is one documented command.
 
 ## Contract requests
-- (none yet)
+- **`POST /v1/annotate/lines/stream` (2026-12-27, contract 0.2.0).** The Lens sends the whole screen in one request and gets each line as soon as it is translated. Measured with the real model on a 24-line screen, one call, compact answer format, 3 of 4 calls (1 hung): first line 0.35-0.5 s, all lines 1.0-1.2 s; today's format took 0.5-0.9 s and 1.9-2.9 s. Additive: `annotateLines` stays. Server: A-23. App: F-34.
 
 ## Log
 - 2026-10-10 · setup · Portable toolchain in `.tools` (bootstrap.ps1), DB guard hook, docs (PRODUCT, ARCHITECTURE, DESIGN_SYSTEM), contract v0.1.0, backlog. API A-01 in progress on main.
