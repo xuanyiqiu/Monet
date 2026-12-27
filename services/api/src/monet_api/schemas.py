@@ -146,6 +146,7 @@ class LineAnnotation(_Model):
 class LineGlosses(_Model):
     id: str
     glosses: list[str | None]
+    expressions: list[str | None] = Field(default_factory=list)
 
 
 class LineStreamEvent(_Model):

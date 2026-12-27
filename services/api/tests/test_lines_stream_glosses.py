@@ -10,11 +10,18 @@ from monet_api.annotator import Annotator
 from monet_api.cache import MemoryCache
 from monet_api.llm.base import LLMError, LLMRateLimited, LLMTruncated, LLMUnavailable
 from monet_api.llm.fake import FakeProvider
-from monet_api.llm.glosses import MAX_MEANING, fit, parse_row
-from monet_api.llm.prompts import SYSTEM_GLOSS, SYSTEM_STREAM, SYSTEM_STREAM_GLOSS
+from monet_api.llm.glosses import (
+    MAX_EXPLANATION,
+    MAX_MEANING,
+    Explanation,
+    fit,
+    parse_explanation,
+    parse_row,
+)
+from monet_api.llm.prompts import SYSTEM_EXPRESSIONS, SYSTEM_GLOSS, SYSTEM_STREAM, SYSTEM_STREAM_GLOSS
 from monet_api.llm.streaming import LineParser, LineStreamer
 from monet_api.main import create_app
-from monet_api.schemas import LineGlosses
+from monet_api.schemas import Lang, LineGlosses
 
 from .test_lines_stream import BODY, HANG, PATH, Call, chain_of, idle, req, settle
 
@@ -25,6 +32,9 @@ class Model:
     """A streaming fake for both halves of an answer. `before` and `after` are the steps run before the
     translations and between them and the meanings: a float sleeps, "hang" never ends, an exception is
     raised, an Event is awaited, a str is sent. `skip` leaves out the translations of those texts."""
+
+    def explain(self, n, expression):
+        return [f"{n}+|{expression}|{self.model} explains {expression}\n"]
 
     def __init__(self, name="a", *, before=(), after=(), rows=None, skip=()):
         self.name, self.model = "stub", name
@@ -55,19 +65,26 @@ class Model:
         try:
             async for x in self._steps(self.before):
                 yield x
-            if system != SYSTEM_GLOSS:
+            translating = not system.startswith(SYSTEM_GLOSS)
+            if translating:
                 for n, text, *_ in p["lines"]:
                     if text not in self.skip:
                         yield f"{n}|{self.model}:{text}\n"
             if "words" not in p:
                 return
-            if system != SYSTEM_GLOSS:
+            if translating:
                 yield "==\n"
             async for x in self._steps(self.after):
                 yield x
-            for n, words in p["words"]:
-                row = self.rows(words) if self.rows else ";".join(f"{w}={self.model}-{w}" for w in words)
-                yield f"{n}|{row}\n"
+            words, expressions = dict(p["words"]), dict(p.get("expressions", []))
+            for n, *_ in p["lines"]:
+                if n in words:
+                    ws = words[n]
+                    row = self.rows(ws) if self.rows else ";".join(f"{w}={self.model}-{w}" for w in ws)
+                    yield f"{n}|{row}\n"
+                for x in expressions.get(n, []):
+                    for piece in self.explain(n, x):
+                        yield piece
         except (asyncio.CancelledError, GeneratorExit):
             self.cancelled += 1
             raise
@@ -235,7 +252,7 @@ async def test_one_call_translations_first_then_words_of_the_tokens(make):
     assert [type(e).__name__ for e in evs] == ["LineAnnotation"] * 3 + ["LineGlosses"] * 3
     all_glossed(evs)
     [(system, payload)] = llm.asked
-    assert system == SYSTEM_STREAM_GLOSS
+    assert system == SYSTEM_STREAM_GLOSS + SYSTEM_EXPRESSIONS  # the 成语 is explained for en
     lines = lines_of(evs)
     for (_, words), i in zip(payload["words"], ("l0", "l1", "l2"), strict=True):
         assert words == [t.text for t in lines[i].tokens if t.kind in ("word", "number")]
@@ -494,7 +511,7 @@ async def test_http_events(settings, caplog):
         release.set()
         event = await call.event()
         assert set(event) == {"type", "glosses"} and event["type"] == "glosses"
-        assert event["glosses"] == {"id": "x", "glosses": ["a-甲"]}
+        assert event["glosses"] == {"id": "x", "glosses": ["a-甲"], "expressions": []}
         assert (await call.event())["glosses"]["id"] == "y"
         assert await call.event() == {"type": "done"}
         await call.task
@@ -525,3 +542,142 @@ async def test_a_huge_screen_explains_only_what_fits(make, monkeypatch):
     monkeypatch.setattr("monet_api.annotator.MAX_GLOSSED_WORDS", 3)
     evs = await events(make(Model()), asked(*SCREEN))
     assert list(meanings(evs)) == ["l0"] and len(lines_of(evs)) == 2
+
+
+# ---- expressions
+
+SLANG = "我只想躺平"  # an expression that is one token; the dictionary explains it in English
+CHENGYU = "别画蛇添足了"  # the dictionary explains it in Chinese
+
+
+def event_of(evs, line_id):
+    [event] = [e for e in evs if isinstance(e, LineGlosses) and e.id == line_id]
+    return event
+
+
+def to(tgt, *texts):
+    return asked(*texts).model_copy(update={"target_lang": Lang(tgt)})
+
+
+def test_explanation_rows_are_never_translations_nor_meanings():
+    reply = "101|A\n101+|躺平|not trying = giving up\n102 + ｜x｜y|z\n==\n101|躺平=rest\n101+|躺平=>w\n"
+    for cut in range(len(reply) + 1):
+        parser, lines, rows = LineParser(words={101: ["躺平"], 102: ["x"]}), [], []
+        for delta in (reply[:cut], reply[cut:]):
+            lines += parser.feed(delta)
+            rows += parser.take_glosses()
+        assert lines == [(101, "A")], cut
+        assert [(n, type(r) is Explanation, str(r)) for n, r in rows] == [
+            (101, True, "躺平|not trying = giving up"),
+            (102, True, "x｜y|z"),
+            (101, False, "躺平=rest"),
+            (101, True, "躺平=>w"),
+        ], cut
+    assert LineParser().feed(reply.split("==")[0]) == [(101, "A")]
+
+
+def test_parse_explanation():
+    assert parse_explanation("躺平|dejar de competir | rendirse") == ("躺平", "dejar de competir | rendirse")
+    assert parse_explanation("`躺平` => *no esforzarse*") == ("躺平", "no esforzarse")
+    assert parse_explanation("躺平") is None and parse_explanation("躺平|  ") is None
+    assert len(parse_explanation("w|" + "e" * 500)[1]) == MAX_EXPLANATION
+
+
+async def test_expressions_are_explained_after_the_words_of_their_line(make):
+    llm = Model()
+    a = make(llm)
+    evs = await events(a, to("es", SLANG, CHENGYU, "今天很好"))
+    [(system, payload)] = llm.asked
+    assert system == SYSTEM_STREAM_GLOSS + SYSTEM_EXPRESSIONS
+    assert [x for _, x in payload["expressions"]] == [["躺平"], ["画蛇添足"]]
+    assert event_of(evs, "l0").expressions == ["a explains 躺平"]
+    assert event_of(evs, "l1").expressions == ["a explains 画蛇添足"]
+    assert event_of(evs, "l2").expressions == []
+    lines = lines_of(evs)
+    assert [e.text for e in lines["l0"].expressions] == ["躺平"]
+    assert meanings(evs)["l0"]["躺平"] == "a-躺平"  # the word keeps its own meaning
+
+
+async def test_lines_without_expressions_cost_nothing_more(make):
+    llm = Model()
+    await events(make(llm), asked(*SCREEN))
+    [(system, payload)] = llm.asked
+    assert system == SYSTEM_STREAM_GLOSS and "expressions" not in payload
+
+
+@pytest.mark.parametrize(("tgt", "text"), [("en", SLANG), ("zh", CHENGYU)])
+async def test_the_dictionary_is_kept_in_its_own_language(make, tgt, text):
+    llm = Model()
+    evs = await events(make(llm), to(tgt, text))
+    assert "expressions" not in llm.asked[0][1]
+    lines = lines_of(evs)
+    if tgt == "zh":  # same language: nothing to ask, nothing to send
+        assert llm.asked[0][0] == SYSTEM_STREAM and len(evs) == 1
+    else:
+        assert event_of(evs, "l0").expressions == [lines["l0"].expressions[0].meaning]
+
+
+async def test_same_language_line_still_gets_its_expressions_explained(make):
+    llm = Model()
+    evs = await events(make(llm), to("zh", SLANG))  # the dictionary entry is in English
+    assert llm.asked[0][1]["words"] == []
+    event = event_of(evs, "l0")
+    assert event.expressions == ["a explains 躺平"] and not any(event.glosses)
+
+
+async def test_a_missing_explanation_holds_back_only_its_own_line(make):
+    release = asyncio.Event()
+
+    class Skipping(Model):
+        def explain(self, n, expression):
+            return []
+
+        async def stream_text(self, system, user):
+            async for x in super().stream_text(system, user):
+                yield x
+            await release.wait()
+
+    cache = MemoryCache()
+    llm = Skipping()
+    a = make(llm, cache=cache, gloss_s=30)
+    stream = a.stream_lines(to("es", SLANG, "今天很好"))
+    got = [await asyncio.wait_for(anext(stream), 5) for _ in range(3)]
+    assert event_of(got, "l1").expressions == []  # sent while the call goes on
+    release.set()
+    got += [e async for e in stream]
+    assert event_of(got, "l0").expressions == [None] and any(event_of(got, "l0").glosses)
+    assert llm.calls == 1
+    assert len([v for _, v in cache._data.values() if "words" in v]) == 1  # not the unfinished one
+    await events(a, to("es", SLANG, "今天很好"))
+    assert llm.calls == 2  # a later request asks again
+
+
+async def test_explanation_cut_across_chunks_and_cached(make):
+    class Pieces(Model):
+        def explain(self, n, expression):
+            row = f"{n}+|{expression}|dejar de competir\n"
+            return [row[:2], row[2:5], row[5:9], row[9:]]
+
+    llm = Pieces()
+    a = make(llm)
+    for _ in range(2):
+        assert event_of(await events(a, to("es", SLANG)), "l0").expressions == ["dejar de competir"]
+    assert llm.calls == 1
+    await events(a, to("en", SLANG))  # another language is another entry, and needs no explanation
+    assert llm.calls == 2
+
+
+async def test_cached_translation_gets_a_gloss_only_call_with_expressions(make):
+    llm = Model()
+    a = make(llm)
+    await events(a, to("es", SLANG).model_copy(update={"glosses": False}))
+    evs = await events(a, to("es", SLANG))
+    assert llm.asked[1][0] == SYSTEM_GLOSS + SYSTEM_EXPRESSIONS
+    assert event_of(evs, "l0").expressions == ["a explains 躺平"]
+
+
+async def test_fake_provider_explains_and_screen_text_stays_out_of_logs(make, caplog):
+    with caplog.at_level(logging.DEBUG):
+        evs = await events(make(FakeProvider()), to("es", SLANG))
+    assert event_of(evs, "l0").expressions == ["<躺平 explained>"]
+    assert not [r for r in caplog.records if "躺平" in str(r.__dict__)]

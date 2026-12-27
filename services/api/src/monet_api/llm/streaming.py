@@ -1,7 +1,7 @@
 """One streamed model call for a whole screen, answered line by line, with its own rules for hung calls.
 
 The model writes `number|translation`, one line per input line, and, when word meanings are wanted, a `==`
-row and then `number|word=meaning;...` rows. The timers protect the translations; once those are over the
+row and then `number|word=meaning;...` rows, with `number+|expression|explanation` rows among them. The timers protect the translations; once those are over the
 meanings have their own limit, and failing to get them is never retried. Routing (order, cool-downs, deadline) is
 the fast chain's; what differs is that a stream shows it is alive long before it ends, so a second attempt
 starts on silence rather than on total time.
@@ -24,11 +24,13 @@ from monet_api.llm.base import (
     describe_error,
 )
 from monet_api.llm.fallback import FallbackProvider
-from monet_api.llm.glosses import is_meanings
+from monet_api.llm.glosses import Explanation, is_meanings
 
 log = logging.getLogger(__name__)
 
 _ANSWER = re.compile(r"\s*(\d{1,6})\s*[|｜](.*)")
+# the `+` keeps it from ever reading as a translation or as word meanings
+_EXPLANATION = re.compile(r"\s*(\d{1,6})\s*\+\s*[|｜](.*)")
 _SEPARATOR = re.compile(r"\s*[=＝]{2,}\s*$")
 
 
@@ -38,7 +40,8 @@ class LineParser:
 
     With `words` ({number: the words to explain}), the rows after `==` are word meanings, returned by
     `take_glosses`; so is any row before it that reads as the meanings of its line's words, in case the
-    model leaves the `==` out. `only_glosses`: there are no translations."""
+    model leaves the `==` out. `only_glosses`: there are no translations. A `number+|` row explains an
+    expression wherever it comes, and is returned with them as an `Explanation`."""
 
     def __init__(self, *, words: dict[int, list[str]] | None = None, only_glosses: bool = False) -> None:
         self._tail = ""
@@ -63,6 +66,9 @@ class LineParser:
         if self._words and _SEPARATOR.match(line):
             self.translated = True
             return None
+        if self._words and (m := _EXPLANATION.match(line)):
+            self._rows.append((int(m.group(1)), Explanation(m.group(2))))
+            return None
         if not ((m := _ANSWER.match(line)) and (text := m.group(2).strip())):
             return None
         number = int(m.group(1))
@@ -86,8 +92,8 @@ class Glosses:
     """The word meanings wanted from a run, along with its translations or, with no translation left to
     make, on their own."""
 
-    words: dict[int, list[str]]  # by line number
-    deliver: Callable[[int, str], bool]  # a row of meanings; False: unusable, still wanted
+    words: dict[int, list[str]]  # by line number; empty for a line that only has expressions to explain
+    deliver: Callable[[int, str], bool]  # a row; False: the line still wants some
     translated: Callable[[], None]  # no more translations will come from this run
 
 
