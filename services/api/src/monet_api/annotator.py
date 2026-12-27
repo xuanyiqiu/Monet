@@ -556,12 +556,24 @@ class Annotator:
                 if any(m is not None for m in fitted):
                     meanings[key] = fitted
             if (wanted.words and key not in meanings) or len(explanations[key]) < len(asked):
-                return False  # a line with a piece missing is sent when the call ends
-            value = found(key)
-            session.glosses[key].set_result(value)
-            if value and (not wanted.words or worth_keeping(meanings[key])):
-                self._store(wanted.cache_key, value)
+                # A line with a piece missing is sent only when the call ends: the piece may still come.
+                return False
+            session.glosses[key].set_result(found(key))
+            keep(key)
             return True
+
+        def keep(key: str) -> None:
+            """Cache what there is, with what was asked: a piece still missing is not asked for again."""
+            wanted, value = explain[key], found(key)
+            if value and (not wanted.words or worth_keeping(meanings.get(key, []))):
+                self._store(wanted.cache_key, value | {"asked": wanted.expressions})
+
+        def finished(numbers: frozenset[int]) -> None:
+            """Only after a normal end: of a call cut short, the rest was simply not written yet."""
+            for n in numbers:
+                key = by_number[n][0]
+                if key in explain and not session.glosses[key].done():
+                    keep(key)
 
         def translated() -> None:
             """Lines still missing are given up now, not when the word meanings are over."""
@@ -591,7 +603,7 @@ class Annotator:
         glosses = None
         if explain:
             words = {n: explain[key].words for n, (key, _) in by_number.items() if key in explain}
-            glosses = Glosses(words, deliver_glosses, translated)
+            glosses = Glosses(words, deliver_glosses, translated, finished)
         session.task = asyncio.create_task(self.streamer.run(Job(streamed, whole), numbers, deliver, glosses))
         self._sessions.update(dict.fromkeys(todo, session))
         self._gloss_sessions.update(dict.fromkeys(explain, session))
@@ -632,8 +644,8 @@ class Annotator:
             words, expressions = asked[key]
             if not hit or (words and not worth_keeping(fit(words, hit["words"]))):
                 return None
-            explained = {x for x, _ in hit["expressions"]}
-            return hit if all(same(x) in explained for x in expressions) else None
+            covered = {same(x) for x in hit.get("asked", [])}
+            return hit if all(same(x) in covered for x in expressions) else None
 
         found, found_glosses = await asyncio.gather(
             asyncio.gather(*(cached(k) for k in where)),

@@ -646,10 +646,29 @@ async def test_a_missing_explanation_holds_back_only_its_own_line(make):
     release.set()
     got += [e async for e in stream]
     assert event_of(got, "l0").expressions == [None] and any(event_of(got, "l0").glosses)
-    assert llm.calls == 1
-    assert len([v for _, v in cache._data.values() if "words" in v]) == 1  # not the unfinished one
-    await events(a, to("es", SLANG, "今天很好"))
-    assert llm.calls == 2  # a later request asks again
+    again = await events(a, to("es", SLANG, "今天很好"))
+    assert event_of(again, "l0").expressions == [None] and any(event_of(again, "l0").glosses)
+    assert llm.calls == 1  # the call ended normally: the model left it out, so it is not asked again
+
+
+@pytest.mark.parametrize("end", [LLMTruncated("cap"), LLMUnavailable("cut", "connection"), HANG])
+async def test_a_call_cut_short_is_not_cached(make, end):
+    class CutShort(Model):
+        def explain(self, n, expression):
+            return []
+
+        async def stream_text(self, system, user):
+            async for x in super().stream_text(system, user):
+                yield x
+            async for x in self._steps([end]):
+                yield x
+
+    llm = CutShort()
+    a = make(llm, gloss_s=0.1)
+    evs = await events(a, to("es", SLANG))
+    assert event_of(evs, "l0").expressions == [None]  # what did arrive is still sent
+    await events(a, to("es", SLANG))
+    assert llm.calls == 2
 
 
 async def test_explanation_cut_across_chunks_and_cached(make):
