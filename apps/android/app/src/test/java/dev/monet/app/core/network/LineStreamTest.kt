@@ -1,11 +1,14 @@
 package dev.monet.app.core.network
 
+import dev.monet.app.core.auth.AuthException
 import java.io.BufferedReader
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -15,6 +18,8 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -38,7 +43,7 @@ class LineStreamTest {
                     socket.use {
                         val input = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
                         val head = generateSequence { input.readLine() }.takeWhile { line -> line.isNotEmpty() }.joinToString("\n")
-                        val length = Regex("(?i)content-length: (\\d+)").find(head)!!.groupValues[1].toInt()
+                        val length = Regex("(?i)content-length: (\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0 // a GET has none
                         repeat(length) { input.read() }
                         heads.add(head)
                         handler(input, it.getOutputStream())
@@ -143,6 +148,77 @@ class LineStreamTest {
         api({ token }, { "new".also { token = it } }).annotateLinesStream(request).toList()
         assertTrue(heads.take().contains("Bearer old"))
         assertTrue(heads.take().contains("Bearer new"))
+    }
+
+    // ---- A token that cannot be had ------------------------------------------------------------
+    // Retrofit's suspend calls and the stream are both enqueued: what the interceptor or the
+    // authenticator throws there must reach the caller, not OkHttp's thread.
+
+    private val unauthorized = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    private val refused = AuthException(AuthException.Kind.NETWORK, "Could not reach the server")
+
+    /** Runs [call] with OkHttp on threads of our own and returns (what it threw, what escaped on them). */
+    private fun failureOf(
+        token: () -> String = { "tok" },
+        renew: (() -> String?)? = null,
+        call: suspend (RemoteMonetApi) -> Unit,
+    ): Pair<Throwable?, List<Throwable>> {
+        val escaped = CopyOnWriteArrayList<Throwable>()
+        val threads = CopyOnWriteArrayList<Thread>()
+        val pool = Executors.newCachedThreadPool { task ->
+            Thread(task).also {
+                it.isDaemon = true
+                it.setUncaughtExceptionHandler { _, e -> escaped += e }
+                threads += it
+            }
+        }
+        val client = OkHttpClient.Builder().dispatcher(Dispatcher(pool)).build()
+        val thrown = runBlocking {
+            runCatching { withTimeout(10_000) { call(RemoteMonetApi(url, token, renew, client)) } }.exceptionOrNull()
+        }
+        // A thread that rethrows dies doing it: wait for them all before looking.
+        pool.shutdown()
+        threads.forEach { it.join(5_000) }
+        return thrown to escaped
+    }
+
+    private fun assertOffline(result: Pair<Throwable?, List<Throwable>>) {
+        val (thrown, escaped) = result
+        assertEquals(emptyList<Throwable>(), escaped)
+        assertTrue("$thrown", thrown is ApiException && thrown.isOffline)
+        assertTrue(generateSequence(thrown) { it.cause }.any { it === refused || it.message == refused.message })
+    }
+
+    private val ordinary: suspend (RemoteMonetApi) -> Unit = { it.health() }
+    private val streamed: suspend (RemoteMonetApi) -> Unit = { it.annotateLinesStream(request).toList() }
+
+    @Test
+    fun `no token for an ordinary call is a failure of that call`() =
+        assertOffline(failureOf(token = { throw refused }, call = ordinary))
+
+    @Test
+    fun `no token for a stream is a failure of that stream`() =
+        assertOffline(failureOf(token = { throw refused }, call = streamed))
+
+    @Test
+    fun `a token that cannot be renewed fails an ordinary call`() {
+        serve({ _, out -> out.send(unauthorized) })
+        assertOffline(failureOf(renew = { throw refused }, call = ordinary))
+    }
+
+    @Test
+    fun `a token that cannot be renewed fails a stream`() {
+        serve({ _, out -> out.send(unauthorized) })
+        assertOffline(failureOf(renew = { throw refused }, call = streamed))
+    }
+
+    @Test
+    fun `a session the server ended is still a 401`() {
+        serve({ _, out -> out.send(unauthorized) })
+        // What `accessToken` answers once it has cleared an ended session: no token at all.
+        val (thrown, escaped) = failureOf(token = { "" }, renew = { null }, call = streamed)
+        assertEquals(emptyList<Throwable>(), escaped)
+        assertEquals(401, (thrown as ApiException).status)
     }
 
     @Test

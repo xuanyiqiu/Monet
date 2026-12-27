@@ -152,6 +152,19 @@ class AuthRepositoryTest {
     }
 
     @Test
+    fun `a success that is not a token keeps the session and fails as unreachable`() = runBlocking {
+        val store = store().also { it.save(Session("stale", "r1", now - 5)) }
+        val repo = repo(store) { 200 to "<html>Sign in to the Wi-Fi</html>" }
+        try {
+            repo.accessToken()
+            fail("expected AuthException")
+        } catch (e: AuthException) {
+            assertEquals(AuthException.Kind.NETWORK, e.kind)
+        }
+        assertEquals("r1", store.current()?.refreshToken)
+    }
+
+    @Test
     fun `token response uses expires_at when present and expires_in otherwise`() {
         assertEquals(9_999L, TokenResponse("a", "r", expiresIn = 3600, expiresAt = 9_999).toSession(1_000).expiresAtEpochSec)
         assertEquals(4_600L, TokenResponse("a", "r", expiresIn = 3600).toSession(1_000).expiresAtEpochSec)

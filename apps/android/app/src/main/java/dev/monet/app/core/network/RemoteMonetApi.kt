@@ -81,18 +81,32 @@ class RemoteMonetApi(
             if (renewToken == null || response.priorResponse != null) {
                 null
             } else {
-                renewToken.invoke()?.let { fresh ->
-                    response.request.newBuilder().header("Authorization", "Bearer $fresh").build()
+                asIo {
+                    renewToken.invoke()?.let { fresh ->
+                        response.request.newBuilder().header("Authorization", "Bearer $fresh").build()
+                    }
                 }
             }
         })
         .addInterceptor(Interceptor { chain ->
             val request = chain.request()
-            val builder = request.newBuilder().header("Authorization", "Bearer ${token()}")
+            val builder = asIo { request.newBuilder().header("Authorization", "Bearer ${token()}") }
             if (request.header("Accept") == null) builder.header("Accept", "application/json, application/problem+json")
             chain.proceed(builder.build())
         })
         .build()
+
+    /**
+     * Inside OkHttp only an [IOException] fails the call. Anything else is rethrown on OkHttp's own
+     * thread and ends the process, so a token that cannot be had is reported like a network failure.
+     */
+    private fun <T> asIo(block: () -> T): T = try {
+        block()
+    } catch (e: IOException) {
+        throw e
+    } catch (e: Exception) {
+        throw IOException(e.message, e)
+    }
 
     private val service: MonetService = Retrofit.Builder()
         .baseUrl(root)
