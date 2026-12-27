@@ -24,13 +24,23 @@ class FallbackProvider:
     - Cooldown / circuit breaker: a provider that reports a rate limit (429, for `retry_after`) or is
       overloaded or unreachable (5xx, timeout: `unhealthy_cooldown_s`) is skipped until its cool-down ends.
       When everything is cooling down, the one that recovers first is tried (we never fail untried).
-    - Hedging: if the current attempt is still running after the depth's hedge threshold, the next *healthy*
-      provider is started in parallel and whichever answers first wins (the other is cancelled). When no
-      other healthy provider is left, one duplicate request goes to the best provider. At most
-      `max_inflight` attempts run at once.
+    - Hedging: each time the depth's hedge threshold passes without an answer, one more attempt is started
+      in parallel and whichever answers first wins (the others are cancelled). It goes to the next *healthy*
+      provider; when none is left, to a duplicate on the best one. For depths in `same_model_first_by_depth`
+      the first hedge is instead a duplicate on the model that is slow, when that looks like one hung
+      request rather than a slow model: it is healthy, and it is either the first one configured for the
+      depth or has answered within the last `unhealthy_cooldown_s`. A call sends at most one duplicate, and
+      at most `max_inflight` attempts (per depth: `max_inflight_by_depth`) run at once.
     - Deadline: an overall per-depth time limit; at the deadline in-flight attempts are cancelled and an
       LLMError is raised (callers degrade gracefully).
+    - Unanswered attempts: an attempt cancelled (by a winner or the deadline) after running for half the
+      deadline counts against its model, once per call, unless that model answered something else since the
+      attempt started. Two in a row with no success between cool the model down. At the deadline, one is
+      enough if the model has no success within the last `unhealthy_cooldown_s`. Attempts cancelled sooner,
+      or because the caller gave up, are not counted.
     """
+
+    SLOW_AFTER_S = 5.0  # "unanswered" threshold for a depth without a deadline
 
     def __init__(
         self,
@@ -44,6 +54,8 @@ class FallbackProvider:
         deadline_by_depth: dict[str, float | None] | None = None,
         unhealthy_cooldown_s: float = 30.0,
         max_inflight: int = 2,
+        max_inflight_by_depth: dict[str, int] | None = None,
+        same_model_first_by_depth: dict[str, bool] | None = None,
     ) -> None:
         self.on_hedge = on_hedge  # called with "next" or "duplicate" whenever a hedge attempt starts
         self.providers = providers
@@ -55,8 +67,12 @@ class FallbackProvider:
         self.deadline_by_depth = deadline_by_depth or {}
         self.unhealthy_cooldown_s = unhealthy_cooldown_s
         self.max_inflight = max_inflight
+        self.max_inflight_by_depth = max_inflight_by_depth or {}
+        self.same_model_first_by_depth = same_model_first_by_depth or {}
         self._clock = clock
         self._cooldown: dict[str, float] = {}
+        self._last_ok: dict[str, float] = {}
+        self._unanswered: dict[str, int] = {}  # in a row; reset by a success
 
     @staticmethod
     def key(p: LLMProvider) -> str:
@@ -71,7 +87,42 @@ class FallbackProvider:
     def _ready(self, p: LLMProvider) -> bool:
         return self._cooldown.get(self.key(p), 0) <= self._clock()
 
-    def _order(self, depth: str = "full") -> list[LLMProvider]:
+    def _note_success(self, p: LLMProvider) -> None:
+        self._last_ok[self.key(p)] = self._clock()
+        self._unanswered.pop(self.key(p), None)
+
+    def _note_unanswered(
+        self, attempts: list[tuple[LLMProvider, float]], deadline_s: float | None, *, timed_out: bool
+    ) -> None:
+        """Judge the (provider, start time) attempts of one call that are about to be cancelled."""
+        now = self._clock()
+        slow_after = deadline_s / 2 if deadline_s is not None else self.SLOW_AFTER_S
+        judged: set[str] = set()
+        for p, started in attempts:
+            k = self.key(p)
+            last_ok = self._last_ok.get(k, float("-inf"))
+            if k in judged or now - started < slow_after or last_ok >= started:
+                continue
+            judged.add(k)
+            self._unanswered[k] = self._unanswered.get(k, 0) + 1
+            no_recent_success = now - last_ok > self.unhealthy_cooldown_s
+            if self._unanswered[k] >= 2 or (timed_out and no_recent_success):
+                self._cool(p, self.unhealthy_cooldown_s)
+                log.warning(
+                    "provider %s not answering, skipped for %.0fs",
+                    k,
+                    self.unhealthy_cooldown_s,
+                )
+
+    def _worth_repeating(self, p: LLMProvider, depth: str) -> bool:
+        """Whether a slow attempt on `p` is likely one hung request, so that a duplicate on `p` pays off."""
+        if not self._ready(p):
+            return False
+        last_ok = self._last_ok.get(self.key(p), float("-inf"))
+        return p is self._configured(depth)[0] or self._clock() - last_ok <= self.unhealthy_cooldown_s
+
+    def _configured(self, depth: str) -> list[LLMProvider]:
+        """The depth's model order as configured, regardless of health."""
         base = self.providers
         if names := self.orders.get(depth):
             lookup: dict[str, LLMProvider] = {}
@@ -83,6 +134,11 @@ class FallbackProvider:
                 if (p := lookup.get(m)) is not None and p not in base:
                     base.append(p)
             base += [p for p in self.providers if p not in base]
+        return base
+
+    def _order(self, depth: str = "full") -> list[LLMProvider]:
+        """The configured order with cooling models moved to the end, the first to recover leading them."""
+        base = self._configured(depth)
         ready = [p for p in base if self._ready(p)]
         cooling = sorted((p for p in base if p not in ready), key=lambda p: self._cooldown[self.key(p)])
         return ready + cooling
@@ -91,7 +147,9 @@ class FallbackProvider:
         started = time.perf_counter()
         outcome = "ok"
         try:
-            return await provider.complete_json(system, user)
+            result = await provider.complete_json(system, user)
+            self._note_success(provider)
+            return result
         except LLMRateLimited:
             outcome = "429"
             raise
@@ -127,6 +185,8 @@ class FallbackProvider:
         order = self._order(depth)
         hedge_s = self.hedge_by_depth.get(depth, self.hedge_after_s)
         deadline_s = self.deadline_by_depth.get(depth)
+        max_inflight = self.max_inflight_by_depth.get(depth, self.max_inflight)
+        same_first = self.same_model_first_by_depth.get(depth, False)
         loop = asyncio.get_running_loop()
         t_end = loop.time() + deadline_s if deadline_s is not None else None
 
@@ -135,19 +195,30 @@ class FallbackProvider:
         pending: set[asyncio.Task] = set()
         todo = list(order)  # not launched yet, in preference order
         dup_left = 1
+        hedged = False
+        started: dict[asyncio.Task, float] = {}  # in launch order
         last_launch = loop.time()
 
         def launch(provider: LLMProvider) -> None:
             nonlocal last_launch
             task = asyncio.create_task(self._attempt(provider, system, user, depth))
             owner[task] = provider
+            started[task] = self._clock()
             pending.add(task)
             last_launch = loop.time()
 
+        def newest_pending() -> LLMProvider:
+            return next(owner[t] for t in reversed(started) if t in pending)
+
+        def unanswered() -> list[tuple[LLMProvider, float]]:
+            return [(owner[t], started[t]) for t in started if t in pending and not t.done()]
+
         def hedge_target() -> tuple[LLMProvider, str] | None:
-            """A healthy provider for a parallel attempt: next unused one, else one duplicate of the best."""
-            if hedge_s is None or len(pending) >= self.max_inflight:
+            """A healthy provider for a parallel attempt (see "Hedging" in the class docstring)."""
+            if hedge_s is None or len(pending) >= max_inflight:
                 return None
+            if same_first and not hedged and dup_left > 0 and self._worth_repeating(newest_pending(), depth):
+                return newest_pending(), "duplicate"
             for p in todo:
                 if self._ready(p):
                     return p, "next"
@@ -181,16 +252,17 @@ class FallbackProvider:
                 )
                 if not done:
                     if t_end is not None and loop.time() >= t_end:
-                        for task in pending:  # hung models: stop sending them traffic for a while
-                            self._cool(owner[task], self.unhealthy_cooldown_s)
+                        for task in pending:
                             log.warning("provider %s deadline exceeded", owner[task].model)
+                        self._note_unanswered(unanswered(), deadline_s, timed_out=True)
                         errors.append(f"deadline of {deadline_s:g}s exceeded")
                         raise LLMError("all providers failed: " + " | ".join(e[:120] for e in errors))
                     target = hedge_target()
                     if target is None:
                         continue
                     provider, kind = target
-                    slow = owner[next(iter(pending))].model
+                    slow = newest_pending().model
+                    hedged = True
                     log.info(
                         "hedging: %s is slow, also trying %s (%s)",
                         slow,
@@ -210,7 +282,9 @@ class FallbackProvider:
                     pending.discard(task)
                     provider = owner[task]
                     try:
-                        return task.result()
+                        result = task.result()
+                        self._note_unanswered(unanswered(), deadline_s, timed_out=False)
+                        return result
                     except LLMRateLimited as e:
                         self._cool(provider, e.retry_after)
                         log.warning(
@@ -243,7 +317,7 @@ class FallbackProvider:
                     launch(next_todo())
                 elif (
                     todo
-                    and len(pending) < self.max_inflight
+                    and len(pending) < max_inflight
                     and hedge_s is not None
                     and any(self._ready(p) for p in todo)
                 ):

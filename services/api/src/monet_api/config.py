@@ -44,11 +44,16 @@ class Settings(BaseSettings):
     llm_fast_models: list[str] = Field(
         default_factory=lambda: ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"]
     )  # model order for fast calls; "full" uses llm_model then llm_fallback_models
-    llm_hedge_after_s: float | None = 4.0  # full: start the next model in parallel after this long
-    llm_hedge_after_fast_s: float | None = 2.5
+    llm_hedge_after_s: float | None = 4.0  # full: start another attempt in parallel after this long
+    llm_hedge_after_fast_s: float | None = 1.5
+    # true: the first hedge repeats the slow model if it is the first configured or answered recently
+    llm_hedge_same_model_fast: bool = True
+    llm_hedge_same_model_full: bool = False
+    llm_max_inflight_fast: int = Field(3, ge=1)  # parallel attempts per call: original, duplicate, next model
+    llm_max_inflight_full: int = Field(2, ge=1)
     llm_deadline_fast_s: float | None = 10.0  # overall per-call deadline; attempts are cancelled after it
     llm_deadline_full_s: float | None = 20.0
-    llm_unhealthy_cooldown_s: float = 30.0  # skip a model this long after a 503 / timeout
+    llm_unhealthy_cooldown_s: float = 30.0  # skip a model this long after 503 / timeout / no answer
     llm_max_output_tokens_fast: int | None = 2048  # gemini maxOutputTokens (10 lines with expressions ~1k)
     llm_max_output_tokens_full: int | None = 3072
     llm_temperature: float = 0.2
