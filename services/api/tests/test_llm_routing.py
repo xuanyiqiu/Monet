@@ -683,7 +683,33 @@ async def test_a21_caller_cancellation_is_not_held_against_the_model():
 async def test_a21_429_does_not_duplicate_on_the_same_model():
     a, b = Script("a", LLMRateLimited("q", 60)), Script("b", 0.08)
     assert await _ask(_fast_chain(a, b)) == {"who": "b"}
-    assert a.calls == 1 and b.calls == 2  # the duplicate is for the slow model, b
+    assert a.calls == 1 and b.calls == 1  # b is an unproven stand-in and a is cooling: no duplicate
+
+
+async def test_a21_first_model_without_any_success_yet_gets_the_duplicate():
+    a, b = Script("a", HANG, 0.0), Script("b")
+    assert await _ask(_fast_chain(a, b)) == {"who": "a"}
+    assert (a.calls, b.calls) == (2, 0)
+
+
+async def test_a21_stand_in_without_a_recent_success_hedges_to_the_next_model():
+    skew = [0.0]
+    a, b, c = Script("a", LLMRateLimited("q", 60)), Script("b", 0.0, HANG), Script("c")
+    kinds = []
+    chain = _fast_chain(a, b, c, clock=lambda: time.monotonic() + skew[0], on_hedge=kinds.append)
+    assert await _ask(chain) == {"who": "b"}  # a is rate limited from here on
+    skew[0] = 31.0  # b's success is no longer recent
+    assert await _ask(chain) == {"who": "c"}
+    assert (a.calls, b.calls, c.calls, kinds) == (1, 2, 1, ["next"])
+
+
+async def test_a21_stand_in_with_a_recent_success_gets_the_duplicate():
+    a, b, c = Script("a", LLMRateLimited("q", 60)), Script("b", 0.0, HANG, 0.0), Script("c")
+    kinds = []
+    chain = _fast_chain(a, b, c, on_hedge=kinds.append)
+    await _ask(chain)
+    assert await _ask(chain) == {"who": "b"}
+    assert (a.calls, b.calls, c.calls, kinds) == (1, 3, 0, ["duplicate"])
 
 
 async def test_a21_full_depth_still_hedges_to_the_next_model_with_two_in_flight():

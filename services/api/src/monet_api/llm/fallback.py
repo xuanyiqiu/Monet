@@ -27,9 +27,10 @@ class FallbackProvider:
     - Hedging: each time the depth's hedge threshold passes without an answer, one more attempt is started
       in parallel and whichever answers first wins (the others are cancelled). It goes to the next *healthy*
       provider; when none is left, to a duplicate on the best one. For depths in `same_model_first_by_depth`
-      the first hedge is instead a duplicate on the model that is slow (if healthy), since a single hung
-      request usually says nothing about the model. A call sends at most one duplicate, and at most
-      `max_inflight` attempts (per depth: `max_inflight_by_depth`) run at once.
+      the first hedge is instead a duplicate on the model that is slow, when that looks like one hung
+      request rather than a slow model: it is healthy, and it is either the first one configured for the
+      depth or has answered within the last `unhealthy_cooldown_s`. A call sends at most one duplicate, and
+      at most `max_inflight` attempts (per depth: `max_inflight_by_depth`) run at once.
     - Deadline: an overall per-depth time limit; at the deadline in-flight attempts are cancelled and an
       LLMError is raised (callers degrade gracefully).
     - Unanswered attempts: an attempt cancelled (by a winner or the deadline) after running for half the
@@ -113,7 +114,15 @@ class FallbackProvider:
                     self.unhealthy_cooldown_s,
                 )
 
-    def _order(self, depth: str = "full") -> list[LLMProvider]:
+    def _worth_repeating(self, p: LLMProvider, depth: str) -> bool:
+        """Whether a slow attempt on `p` is likely one hung request, so that a duplicate on `p` pays off."""
+        if not self._ready(p):
+            return False
+        last_ok = self._last_ok.get(self.key(p), float("-inf"))
+        return p is self._configured(depth)[0] or self._clock() - last_ok <= self.unhealthy_cooldown_s
+
+    def _configured(self, depth: str) -> list[LLMProvider]:
+        """The depth's model order as configured, regardless of health."""
         base = self.providers
         if names := self.orders.get(depth):
             lookup: dict[str, LLMProvider] = {}
@@ -125,6 +134,11 @@ class FallbackProvider:
                 if (p := lookup.get(m)) is not None and p not in base:
                     base.append(p)
             base += [p for p in self.providers if p not in base]
+        return base
+
+    def _order(self, depth: str = "full") -> list[LLMProvider]:
+        """The configured order with cooling models moved to the end, the first to recover leading them."""
+        base = self._configured(depth)
         ready = [p for p in base if self._ready(p)]
         cooling = sorted((p for p in base if p not in ready), key=lambda p: self._cooldown[self.key(p)])
         return ready + cooling
@@ -203,7 +217,7 @@ class FallbackProvider:
             """A healthy provider for a parallel attempt (see "Hedging" in the class docstring)."""
             if hedge_s is None or len(pending) >= max_inflight:
                 return None
-            if same_first and not hedged and dup_left > 0 and self._ready(newest_pending()):
+            if same_first and not hedged and dup_left > 0 and self._worth_repeating(newest_pending(), depth):
                 return newest_pending(), "duplicate"
             for p in todo:
                 if self._ready(p):

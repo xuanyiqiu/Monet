@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     )  # model order for fast calls; "full" uses llm_model then llm_fallback_models
     llm_hedge_after_s: float | None = 4.0  # full: start another attempt in parallel after this long
     llm_hedge_after_fast_s: float | None = 1.5
-    # true: the first hedge repeats the slow model (one hung request); false: it goes to the next model
+    # true: the first hedge repeats the slow model if it is the first configured or answered recently
     llm_hedge_same_model_fast: bool = True
     llm_hedge_same_model_full: bool = False
     llm_max_inflight_fast: int = Field(3, ge=1)  # parallel attempts per call: original, duplicate, next model
