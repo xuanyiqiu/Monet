@@ -292,22 +292,32 @@ private fun CardDetails(
                 glossRows = glossRows,
             ),
         )
-        details.expressions.forEach { ExpressionRow(it, scale) }
+        details.expressions.forEach { ExpressionRow(it, scale, line.awaitingGlosses) }
     }
 }
 
 /** Room for meanings is kept while they may come, and given up when they will not. */
 internal fun showsGlosses(details: PackedDetails, awaiting: Boolean): Boolean = details.glossed || awaiting
 
+/**
+ * What to say after the expression: the explanation in the user's language, else the dictionary's.
+ * While one may still come, neither: the dictionary's could be in another language and then be
+ * swapped under the user's eyes.
+ */
+internal fun expressionText(expression: LineExpression, awaiting: Boolean): String? =
+    expression.explanation ?: expression.meaning.takeUnless { awaiting }
+
 @Composable
-private fun ExpressionRow(expression: LineExpression, scale: Float) {
+private fun ExpressionRow(expression: LineExpression, scale: Float, awaiting: Boolean) {
     val t = Monet.type
     val accent = if (expression.kind.underlineStyle() == UnderlineStyle.INDIGO_DOTTED) CardColors.indigo else CardColors.seal
     Text(
         buildAnnotatedString {
             withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)) { append(expression.text) }
-            append("  ")
-            append(expression.meaning)
+            expressionText(expression, awaiting)?.let {
+                append("  ")
+                append(it)
+            }
         },
         style = t.body.scaled(scale),
         color = CardText,

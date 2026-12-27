@@ -23,7 +23,7 @@ sealed interface LineEvent {
     data class Line(val line: LineAnnotation) : LineEvent
 
     /** Comes after the [Line] of the same [id], and may never come. */
-    data class Glosses(val id: String, val glosses: List<String?>) : LineEvent
+    data class Glosses(val id: String, val glosses: List<String?>, val expressions: List<String?> = emptyList()) : LineEvent
 }
 
 /** The app talks only to this interface; [RemoteMonetApi] is real, [FakeMonetApi] is for UI work and tests. */

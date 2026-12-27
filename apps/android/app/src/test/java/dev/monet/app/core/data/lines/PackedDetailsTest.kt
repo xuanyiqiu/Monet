@@ -9,6 +9,7 @@ import dev.monet.app.core.network.Token
 import dev.monet.app.core.network.TokenKind
 import dev.monet.app.feature.detail.UnderlineStyle
 import dev.monet.app.feature.detail.underlineByToken
+import dev.monet.app.feature.lens.expressionText
 import dev.monet.app.feature.lens.showsGlosses
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +54,27 @@ class PackedDetailsTest {
     fun `a string it did not write unpacks to nothing`() {
         assertNull(PackedDetails("").unpack())
         assertNull(PackedDetails("junk").unpack())
+    }
+
+    @Test
+    fun `explanations are stored with their expressions and kept over a new answer`() {
+        val line = line(FakeMonetApi.Samples.meme)
+        val bare = PackedDetails.of(line.copy(tokens = line.tokens.map { it.copy(gloss = null) }))!!
+        val told = bare.withGlosses(List(6) { "m" }, listOf("el mejor"))!!
+        assertEquals("el mejor", told.unpack()!!.expressions.single().explanation)
+        assertEquals("el mejor", bare.keepingGlosses(told).unpack()!!.expressions.single().explanation)
+        // A count that does not match is left out; the word meanings still count.
+        val off = bare.withGlosses(List(6) { "m" }, listOf("a", "b"))!!
+        assertTrue(off.glossed)
+        assertNull(off.unpack()!!.expressions.single().explanation)
+    }
+
+    @Test
+    fun `the dictionary's text is only shown once no explanation is coming`() {
+        val expression = LineExpression(ExpressionKind.MEME, "yyds", "greatest", 0, 1)
+        assertNull(expressionText(expression, awaiting = true))
+        assertEquals("greatest", expressionText(expression, awaiting = false))
+        assertEquals("el mejor", expressionText(expression.copy(explanation = "el mejor"), awaiting = true))
     }
 
     @Test

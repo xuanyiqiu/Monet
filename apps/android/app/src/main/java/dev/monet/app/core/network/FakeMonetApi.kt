@@ -40,7 +40,8 @@ class FakeMonetApi(
             delay(lineDelayMs)
             val line = lineOf(input, request.targetLang)
             emit(LineEvent.Line(line.copy(tokens = line.tokens.map { it.copy(gloss = null) })))
-            LineEvent.Glosses(line.id, line.tokens.map { it.gloss }) to line.translation.isNotEmpty()
+            val explanations = line.expressions.map { Samples.explain(it.text, request.targetLang) }
+            LineEvent.Glosses(line.id, line.tokens.map { it.gloss }, explanations) to line.translation.isNotEmpty()
         }
         if (request.glosses != true) return@flow
         meanings.filter { it.second }.forEach {
@@ -258,6 +259,27 @@ class FakeMonetApi(
         )
 
         val all = listOf(chengyu, meme, idiomEs)
+
+        private val explanations = mapOf(
+            "画蛇添足" to mapOf(
+                Lang.ES to "estropear algo añadiendo lo que sobra",
+                Lang.EN to "spoiling it by adding what is not needed",
+                Lang.ZH to "做多余的事，反而坏了事",
+            ),
+            "yyds" to mapOf(
+                Lang.ES to "el mejor de todos los tiempos",
+                Lang.EN to "the greatest of all time",
+                Lang.ZH to "永远的神，用来夸人或夸东西",
+            ),
+            "está en las nubes" to mapOf(
+                Lang.ES to "está distraída, pensando en otra cosa",
+                Lang.EN to "she is daydreaming, not paying attention",
+                Lang.ZH to "心不在焉，走神了",
+            ),
+        )
+
+        /** What a sample's expression means here, in [target]. */
+        fun explain(expression: String, target: Lang): String? = explanations[expression]?.get(target)
 
         fun find(text: String): Annotation? = all.firstOrNull { it.text == text.trim() }
 

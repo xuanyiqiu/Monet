@@ -20,6 +20,8 @@ data class LineExpression(
     val meaning: String,
     val tokenStart: Int,
     val tokenEnd: Int,
+    /** What it means here in the target language; [meaning] is the dictionary's, in any language. */
+    val explanation: String? = null,
 )
 
 /**
@@ -28,7 +30,8 @@ data class LineExpression(
  *
  * Layout: `version, glossed flag, language` GS `token RS token...` GS `expression RS expression...`,
  * fields split by US. A token is its kind's letter and text, then pinyin, numbered pinyin, IPA and
- * gloss, with the empty tail left off.
+ * gloss, with the empty tail left off. An expression is kind, text, dictionary meaning, first and end
+ * token and the explanation.
  */
 data class PackedDetails(val encoded: String) {
     /** The meanings have arrived (some words may still have none). */
@@ -47,16 +50,25 @@ data class PackedDetails(val encoded: String) {
             },
             expressions = found.records().map { record ->
                 val f = record.split(FIELD)
-                LineExpression(ExpressionKind.valueOf(f[0]), f[1], f[2], f[3].toInt(), f[4].toInt())
+                LineExpression(ExpressionKind.valueOf(f[0]), f[1], f[2], f[3].toInt(), f[4].toInt(), f.getOrNull(5)?.ifEmpty { null })
             },
         )
     }.getOrNull()
 
-    /** The same with these meanings, one per token; null when they are not for these tokens. */
-    fun withGlosses(glosses: List<String?>): PackedDetails? {
+    /**
+     * The same with these meanings, one per token; null when they are not for these tokens.
+     * [explanations] go one per expression and are left out when their number does not match.
+     */
+    fun withGlosses(glosses: List<String?>, explanations: List<String?> = emptyList()): PackedDetails? {
         val details = unpack() ?: return null
         if (glosses.size != details.tokens.size) return null
-        return pack(details.copy(tokens = details.tokens.mapIndexed { i, t -> t.copy(gloss = glosses[i]) }), glossed = true)
+        val explained = if (explanations.size != details.expressions.size) {
+            details.expressions
+        } else {
+            details.expressions.mapIndexed { i, e -> e.copy(explanation = explanations[i]) }
+        }
+        val tokens = details.tokens.mapIndexed { i, t -> t.copy(gloss = glosses[i]) }
+        return pack(details.copy(tokens = tokens, expressions = explained), glossed = true)
     }
 
     /**
@@ -68,7 +80,9 @@ data class PackedDetails(val encoded: String) {
         val mine = unpack() ?: return this
         val before = old.unpack() ?: return this
         if (mine.tokens.map { it.text } != before.tokens.map { it.text }) return this
-        return withGlosses(before.tokens.map { it.gloss }) ?: this
+        val sameExpressions = mine.expressions.map { it.text } == before.expressions.map { it.text }
+        val explanations = if (sameExpressions) before.expressions.map { it.explanation } else emptyList()
+        return withGlosses(before.tokens.map { it.gloss }, explanations) ?: this
     }
 
     companion object {
@@ -108,7 +122,8 @@ data class PackedDetails(val encoded: String) {
             out.append(GROUP)
             details.expressions.forEachIndexed { i, e ->
                 if (i > 0) out.append(RECORD)
-                listOf(e.kind.name, clean(e.text), clean(e.meaning), e.tokenStart, e.tokenEnd).joinTo(out, FIELD.toString())
+                listOf(e.kind.name, clean(e.text), clean(e.meaning), e.tokenStart, e.tokenEnd, clean(e.explanation))
+                    .joinTo(out, FIELD.toString())
             }
             return PackedDetails(out.toString())
         }

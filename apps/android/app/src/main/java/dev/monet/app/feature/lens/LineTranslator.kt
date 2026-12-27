@@ -359,7 +359,7 @@ internal class LineTranslator(
         val owed = batch.owed.remove(event.id) ?: return
         // A later answer may have replaced what this stream stored; its own words must match then.
         val current = index.peek(owed.key) ?: owed.value
-        val details = current.details?.withGlosses(event.glosses) ?: return
+        val details = current.details?.withGlosses(event.glosses, event.expressions) ?: return
         index.put(owed.key, current.copy(details = details), batch.generation)
         glossRetryAt.remove(owed.key)
         publishSoon(listOf(owed.key))

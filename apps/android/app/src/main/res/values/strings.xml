@@ -38,8 +38,10 @@
     <string name="settings_developer">Developer options</string>
     <string name="settings_expanded">Expanded</string>
     <string name="settings_collapsed">Collapsed</string>
-    <string name="settings_preview_source">今天天气真好。</string>
-    <string name="settings_preview_translation">The weather is lovely today.</string>
+    <!-- The sample of the Lens preview: written in the language it shows, whatever the app speaks. -->
+    <string name="settings_preview_zh" translatable="false">今天天气真好。</string>
+    <string name="settings_preview_en" translatable="false">The weather is lovely today.</string>
+    <string name="settings_preview_es" translatable="false">Hoy hace un tiempo precioso.</string>
     <string name="home_intro">Paste or type text, or share it from any app.</string>
     <string name="home_input_hint">Text to explain</string>
     <string name="home_explain">Explain</string>

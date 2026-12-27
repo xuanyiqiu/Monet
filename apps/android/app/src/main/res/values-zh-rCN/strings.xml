@@ -37,8 +37,6 @@
     <string name="settings_developer">开发者选项</string>
     <string name="settings_expanded">已展开</string>
     <string name="settings_collapsed">已收起</string>
-    <string name="settings_preview_source">El tiempo está precioso hoy.</string>
-    <string name="settings_preview_translation">今天天气真好。</string>
     <string name="home_intro">粘贴或输入文字，也可以从任意应用分享过来。</string>
     <string name="home_input_hint">要解释的文字</string>
     <string name="home_explain">解释</string>

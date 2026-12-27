@@ -1,5 +1,6 @@
 package dev.monet.app.feature.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
@@ -311,7 +312,7 @@ private fun LinesPerStep(lines: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 private fun LensLook(settings: Settings, actions: SettingsActions) {
-    LensPreview(settings.overlayOpacity, settings.chipSize)
+    LensPreview(settings.overlayOpacity, settings.chipSize, settings.targetLang)
     val sizes = ChipSize.entries
     val sizeNames = listOf(
         stringResource(R.string.settings_size_small),
@@ -347,9 +348,19 @@ private fun SliderRow(title: String, valueText: String, index: Int, stops: Int, 
     }
 }
 
+internal class PreviewSample(@StringRes val source: Int, @StringRes val translation: Int)
+
+/** What the preview translates follows "Into", not the app's language. */
+internal fun previewSample(target: Lang): PreviewSample = when (target) {
+    Lang.ES -> PreviewSample(R.string.settings_preview_zh, R.string.settings_preview_es)
+    Lang.EN -> PreviewSample(R.string.settings_preview_zh, R.string.settings_preview_en)
+    Lang.ZH -> PreviewSample(R.string.settings_preview_en, R.string.settings_preview_zh)
+}
+
 /** A page with the Lens over it: the card at the chosen text size and the resting bubble at the chosen opacity. */
 @Composable
-private fun LensPreview(opacity: Int, size: ChipSize) {
+private fun LensPreview(opacity: Int, size: ChipSize, target: Lang) {
+    val sample = previewSample(target)
     val c = Monet.colors
     val t = Monet.type
     val bubbleAlpha by animateFloatAsState(bubbleIdleAlpha(opacity), tween(120), label = "previewBubble")
@@ -368,7 +379,7 @@ private fun LensPreview(opacity: Int, size: ChipSize) {
         verticalArrangement = Arrangement.spacedBy(Spacing.x2),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.settings_preview_source), style = t.body, color = c.ink, modifier = Modifier.weight(1f))
+            Text(stringResource(sample.source), style = t.body, color = c.ink, modifier = Modifier.weight(1f))
             Box(
                 Modifier
                     .alpha(bubbleAlpha)
@@ -381,7 +392,7 @@ private fun LensPreview(opacity: Int, size: ChipSize) {
             }
         }
         Text(
-            stringResource(R.string.settings_preview_translation),
+            stringResource(sample.translation),
             style = t.reading.copy(fontSize = t.reading.fontSize * scale, lineHeight = t.reading.lineHeight * scale),
             color = CardText,
             modifier = Modifier

@@ -37,8 +37,6 @@
     <string name="settings_developer">Opciones de desarrollador</string>
     <string name="settings_expanded">Desplegado</string>
     <string name="settings_collapsed">Plegado</string>
-    <string name="settings_preview_source">今天天气真好。</string>
-    <string name="settings_preview_translation">Hoy hace un tiempo precioso.</string>
     <string name="home_intro">Pega o escribe un texto, o compártelo desde cualquier app.</string>
     <string name="home_input_hint">Texto para explicar</string>
     <string name="home_explain">Explicar</string>

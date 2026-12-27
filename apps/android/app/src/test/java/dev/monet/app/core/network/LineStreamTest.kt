@@ -100,11 +100,13 @@ class LineStreamTest {
             out.startStream()
             out.send(lineEvent("0"))
             out.send("""{"type":"later","line":"not a line"}""" + "\n")
-            out.send("""{"type":"glosses","glosses":{"id":"0","glosses":["one",null]}}""" + "\n" + done)
+            out.send("""{"type":"glosses","glosses":{"id":"0","glosses":["one",null]}}""" + "\n")
+            out.send("""{"type":"glosses","glosses":{"id":"1","glosses":[],"expressions":["mejor",null]}}""" + "\n" + done)
         })
         val events = api().annotateLinesStream(request.copy(glosses = true)).toList()
-        assertEquals(2, events.size)
-        assertEquals(LineEvent.Glosses("0", listOf("one", null)), events[1])
+        assertEquals(3, events.size)
+        assertEquals(LineEvent.Glosses("0", listOf("one", null), emptyList()), events[1])
+        assertEquals(LineEvent.Glosses("1", emptyList(), listOf("mejor", null)), events[2])
     }
 
     @Test
@@ -261,6 +263,7 @@ class LineStreamTest {
         assertEquals("a", meanings.id)
         assertEquals(line.tokens.size, meanings.glosses.size)
         assertEquals("song", meanings.glosses[2])
+        assertEquals(listOf("the greatest of all time"), meanings.expressions)
     }
 
     @Test

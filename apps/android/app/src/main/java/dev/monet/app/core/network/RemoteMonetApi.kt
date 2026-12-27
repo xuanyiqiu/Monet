@@ -160,7 +160,7 @@ class RemoteMonetApi(
                                 "line" -> MonetJson.decodeFromJsonElement(LineStreamEvent.serializer(), event)
                                     .line?.let { line -> LineEvent.Line(line) }
                                 "glosses" -> MonetJson.decodeFromJsonElement(LineStreamEvent.serializer(), event)
-                                    .glosses?.let { g -> LineEvent.Glosses(g.id, g.glosses) }
+                                    .glosses?.let { g -> LineEvent.Glosses(g.id, g.glosses, g.expressions) }
                                 else -> null
                             }
                             if (next != null && trySendBlocking(next).isFailure) return

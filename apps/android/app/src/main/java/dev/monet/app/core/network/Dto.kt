@@ -173,7 +173,12 @@ data class LineStreamEvent(val type: String, val line: LineAnnotation? = null, v
 
 /** One entry per token of the line's `tokens`: what the word means here, or null. */
 @Serializable
-data class LineGlosses(val id: String, val glosses: List<String?>)
+data class LineGlosses(
+    val id: String,
+    val glosses: List<String?>,
+    /** One per expression of the line: what it means here, in the target language, or null. */
+    val expressions: List<String?> = emptyList(),
+)
 
 @Serializable
 data class Document(
