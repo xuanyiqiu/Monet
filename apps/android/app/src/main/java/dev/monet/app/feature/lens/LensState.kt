@@ -36,16 +36,6 @@ const val MAX_LINES_PER_STEP = dev.monet.app.feature.lens.capture.LINES_ALL
 
 fun stepLines(current: Int, delta: Int): Int = dev.monet.app.core.settings.stepLinesOption(current, delta)
 
-/** The bubble snaps to whichever screen edge its window is closer to. */
-fun snapToEdgeX(windowX: Int, windowWidth: Int, screenWidth: Int): Int =
-    if (windowX + windowWidth / 2 < screenWidth / 2) 0 else screenWidth - windowWidth
-
-fun isOnRightHalf(windowX: Int, windowWidth: Int, screenWidth: Int): Boolean =
-    windowX + windowWidth / 2 >= screenWidth / 2
-
-fun clampY(y: Int, windowHeight: Int, screenHeight: Int): Int =
-    y.coerceIn(0, (screenHeight - windowHeight).coerceAtLeast(0))
-
 /** Top of the bubble window while the pill is open: lifted just enough for the pill to fit above [bottomLimit]. */
 fun pillTop(collapsedY: Int, pillHeight: Int, bottomLimit: Int): Int =
     minOf(collapsedY, bottomLimit - pillHeight).coerceAtLeast(0)

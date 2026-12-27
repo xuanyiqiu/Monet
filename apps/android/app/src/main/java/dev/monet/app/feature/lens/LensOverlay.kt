@@ -1,12 +1,14 @@
 package dev.monet.app.feature.lens
 
+import android.view.MotionEvent
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +24,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,7 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -57,9 +58,8 @@ import dev.monet.app.core.ui.asString
 class LensOverlayActions(
     val onToggle: () -> Unit,
     val onTurnOff: () -> Unit,
-    val onDragStart: (x: Float, y: Float) -> Unit,
-    val onDrag: (x: Float, y: Float) -> Unit,
-    val onDragEnd: () -> Unit,
+    /** Raw touches on the bubble: tap, long press and drag are told apart by [BubbleTouch]. */
+    val onBubbleTouch: (MotionEvent) -> Boolean,
     val onMode: (LensMode) -> Unit,
     val onLines: (Int) -> Unit,
     val onRead: () -> Unit,
@@ -71,72 +71,74 @@ class LensOverlayActions(
 )
 
 val BubbleSize = 48.dp
+
+/** The bubble's place in its window: room for it to grow while held. */
+val BubbleSlot = 56.dp
+private const val HELD_SCALE = 1.1f
 val OverlayPillWidth = 272.dp
 
 @Composable
-fun LensOverlay(state: LensUiState, expanded: Boolean, rightSide: Boolean, actions: LensOverlayActions) {
-    var touches by remember { mutableIntStateOf(0) }
+fun LensOverlay(
+    state: LensUiState,
+    expanded: Boolean,
+    rightSide: Boolean,
+    actions: LensOverlayActions,
+    held: Boolean = false,
+) {
     var idle by remember { mutableStateOf(false) }
     // Fades to 60% after 3 s without interaction; stays solid while the pill is open.
-    LaunchedEffect(touches, expanded) {
+    LaunchedEffect(held, expanded) {
         idle = false
-        if (!expanded) {
+        if (!expanded && !held) {
             delay(3_000)
             idle = true
         }
     }
     val alpha by animateFloatAsState(if (idle) bubbleIdleAlpha(state.overlayOpacity) else 1f, label = "bubbleAlpha")
+    // Solid from the first frame of a touch, without waiting for the fade back in.
+    val shownAlpha = if (held) 1f else alpha
 
     Column(
-        Modifier.fillMaxWidth().alpha(alpha),
+        Modifier.fillMaxWidth().alpha(shownAlpha),
         horizontalAlignment = if (rightSide) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(Spacing.x2),
     ) {
-        Bubble(
-            actions = actions,
-            onTouch = { touches++ },
-        )
+        Bubble(actions, held)
         if (expanded) ModePill(state, actions)
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun Bubble(actions: LensOverlayActions, onTouch: () -> Unit) {
+private fun Bubble(actions: LensOverlayActions, held: Boolean) {
     val c = Monet.colors
     val bubbleDescription = stringResource(R.string.lens_bubble_desc)
     val openLabel = stringResource(R.string.lens_bubble_open)
     val offLabel = stringResource(R.string.lens_bubble_off)
+    val scale by animateFloatAsState(if (held) HELD_SCALE else 1f, tween(120), label = "bubbleScale")
     Box(
         Modifier
-            .size(BubbleSize)
-            .clip(CircleShape)
-            .background(c.surface)
-            .border(1.dp, c.hairline, CircleShape)
+            .size(BubbleSlot)
             .semantics(mergeDescendants = true) {
                 contentDescription = bubbleDescription
+                role = Role.Button
                 onClick(openLabel) { actions.onToggle(); true }
                 onLongClick(offLabel) { actions.onTurnOff(); true }
             }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = { onTouch() },
-                    onTap = { actions.onToggle() },
-                    onLongPress = { actions.onTurnOff() },
-                )
-            }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { actions.onDragStart(it.x, it.y) },
-                    onDragEnd = actions.onDragEnd,
-                    onDragCancel = actions.onDragEnd,
-                ) { change, _ ->
-                    change.consume()
-                    actions.onDrag(change.position.x, change.position.y)
-                }
-            },
+            .pointerInteropFilter(onTouchEvent = actions.onBubbleTouch),
         contentAlignment = Alignment.Center,
     ) {
-        SealMark(Modifier.size(24.dp))
+        Box(
+            Modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .size(BubbleSize)
+                .clip(CircleShape)
+                .background(c.surface)
+                .border(1.dp, c.hairline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            SealMark(Modifier.size(24.dp))
+        }
     }
 }
 
@@ -265,7 +267,7 @@ private fun StepButton(glyph: String, description: String, enabled: Boolean, onC
     }
 }
 
-private val previewActions = LensOverlayActions({}, {}, { _, _ -> }, { _, _ -> }, {}, {}, {}, {}, {}, {}, {}, {}, {})
+private val previewActions = LensOverlayActions({}, {}, { false }, {}, {}, {}, {}, {}, {}, {}, {})
 
 @Preview(name = "Lens expanded light", showBackground = true, widthDp = 320, heightDp = 220)
 @Composable
