@@ -111,6 +111,22 @@ class LineStreamTest {
     }
 
     @Test
+    fun `a row that cannot be read does not put its text in the error`() = runBlocking {
+        serve({ _, out ->
+            out.startStream()
+            out.send("""{"type":"line","line":{"id":"0","text":"private words" oops""" + "\n")
+        })
+        try {
+            api().annotateLinesStream(request).toList()
+            fail("expected a failure")
+        } catch (e: Exception) {
+            val told = generateSequence<Throwable>(e) { it.cause }.joinToString { it.toString() }
+            assertTrue(told, "private words" !in told)
+            assertTrue(told, "Unreadable stream row" in told)
+        }
+    }
+
+    @Test
     fun `cancelling the collector closes the connection`() = runBlocking {
         val closed = CountDownLatch(1)
         serve({ input, out ->

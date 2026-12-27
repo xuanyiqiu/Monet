@@ -89,7 +89,7 @@ internal class ReadingController(
         clock = host::now,
         activeUnits = { ui?.session?.active.orEmpty() },
         onChanged = ::publish,
-        onError = { Log.e(TAG, "Translating the screen failed", it) },
+        onError = { Log.e(TAG, "Translating the screen failed: $it") },
     )
     private var bandView: View? = null
     private var cardView: View? = null

@@ -24,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 /** Manual DI root, created once in [dev.monet.app.MonetApp]. */
@@ -32,9 +33,17 @@ class AppContainer(context: Context) {
 
     private val annotations = AnnotationCache(File(context.cacheDir, "annotations"))
 
+    init {
+        val done = File(context.cacheDir, "annotations.lines-removed")
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { annotations.removeLineEntries(done) }
+                .onFailure { Log.w("Monet", "Old line cache not removed: ${it.javaClass.name}") }
+        }
+    }
+
     /** Every screen line translated so far; see [LineIndex]. */
     val lineIndex = LineIndex(
-        disk = LineDisk(File(context.cacheDir, "lines/index.db"), onError = { Log.w("Monet", "Line index reset", it) }),
+        disk = LineDisk(File(context.cacheDir, "lines/index.db"), onError = { Log.w("Monet", "Line index reset: ${it.javaClass.name}") }),
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     )
 

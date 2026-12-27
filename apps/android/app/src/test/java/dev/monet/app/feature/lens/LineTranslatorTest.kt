@@ -66,9 +66,11 @@ class LineTranslatorTest {
         /** The status the streaming endpoint answers with, when it is not there. */
         var streamStatus: Int? = null
         var streamAttempts = 0
+        var streamFailure: Exception? = null
 
         override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineAnnotation> = flow {
             streamAttempts++
+            streamFailure?.let { throw it }
             streamStatus?.let { throw ApiException(Problem(title = "No", status = it)) }
             val stream = Stream(request)
             streams += stream
@@ -89,13 +91,14 @@ class LineTranslatorTest {
         }
     }
 
-    private class Harness(private val test: TestScope, file: File) {
+    private class Harness(val test: TestScope, file: File) {
         val api = Api()
         val support = StreamSupport()
         var now = 1_000_000_000L
         var lang = LineLang(Lang.EN, SourceLang.AUTO, "http://server")
         var session = ReadingSession(emptyList(), 1)
         var changes = 0
+        val errors = mutableListOf<String>()
         val queries = mutableListOf<String>()
         val disk = LineDisk(file, { JdbcSqlDb(it, queries) })
         val index = LineIndex(disk, test.backgroundScope, StandardTestDispatcher(test.testScheduler), { now })
@@ -107,6 +110,7 @@ class LineTranslatorTest {
             clock = { now },
             activeUnits = { session.active },
             onChanged = { changes++ },
+            onError = { errors += it },
         )
 
         fun request(next: ReadingSession = session, contentBottom: Int = Int.MAX_VALUE) {
@@ -373,6 +377,60 @@ class LineTranslatorTest {
         assertTrue(api.streams.all { it.cancelled })
         assertEquals(2, api.streams.size)
         assertEquals(before, changes)
+    }
+
+    private fun Harness.signOut() {
+        test.backgroundScope.launch { index.clear() }
+        test.runCurrent()
+    }
+
+    @Test
+    fun `signing out during a stream ends its lines as unavailable and stores nothing`() = run {
+        request(session(lines(0..3), linesPerStep = 4))
+        send(0, "line0")
+        signOut()
+        send(0, "line1", "line2")
+        settle()
+
+        lines(0..3).forEach { assertEquals(ChipText.Unavailable(null), chip(it)) }
+        lines(0..3).forEach { assertNull(index.peek(lang.key(it))) }
+        assertTrue(api.streams[0].cancelled)
+
+        // Try again, signed in once more, asks for them all.
+        translator.forgetFailed(session.active, lang)
+        request()
+        assertEquals(lines(0..3), api.streams[1].texts)
+        assertEquals(ChipText.Loading, chip("line0"))
+    }
+
+    @Test
+    fun `lines still on their way at a sign out are asked afresh by the next request`() = run {
+        request(session(lines(0..1)))
+        signOut()
+        request()
+        assertTrue(api.streams[0].cancelled)
+        send(1, "line0")
+        assertEquals(text("line0"), chip("line0"))
+    }
+
+    @Test
+    fun `after a sign out nothing queued for the old screen is sent`() = run {
+        olderServer()
+        request(session(lines(0..23), linesPerStep = 24))
+        signOut()
+        answer(0)
+        answer(1)
+        assertEquals(2, api.calls.size)
+        assertEquals(ChipText.Unavailable(null), chip("line20"))
+        assertNull(index.peek(lang.key("line0")))
+    }
+
+    @Test
+    fun `only the type of an unexpected failure is passed on`() = run {
+        api.streamFailure = IllegalStateException("on screen: 秘密")
+        request(session(listOf("秘密")))
+        settle()
+        assertEquals(listOf("java.lang.IllegalStateException"), errors)
     }
 
     @Test

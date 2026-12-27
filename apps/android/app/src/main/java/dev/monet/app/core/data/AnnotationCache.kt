@@ -45,8 +45,8 @@ class AnnotationCache(
         dir.mkdirs()
         val file = fileFor(text, annotation.targetLang, annotation.depth)
         val temp = File(dir, file.name + ".tmp")
-        temp.writeText(MonetJson.encodeToString(Annotation.serializer(), annotation))
         synchronized(this@AnnotationCache) {
+            temp.writeText(MonetJson.encodeToString(Annotation.serializer(), annotation))
             val counted = count ?: entries().size
             val added = !file.isFile
             if (!temp.renameTo(file)) {
@@ -65,6 +65,28 @@ class AnnotationCache(
             count = null
         }
     }
+
+    /**
+     * Once per install: removes what versions up to 0.3.2 kept here for screen lines, which holds the
+     * text read off the screen and is never read again. Their file names say nothing, but they were all
+     * of fast depth, so every fast entry goes (a few from select mode with them) and full ones stay.
+     * [done] marks that it has run; it lives outside [dir], which [clear] empties.
+     */
+    suspend fun removeLineEntries(done: File) = withContext(Dispatchers.IO) {
+        if (done.exists()) return@withContext
+        synchronized(this@AnnotationCache) {
+            val removed = (dir.listFiles() ?: emptyArray()).filterNot(::isFullEntry).map { it.delete() || !it.exists() }
+            count = null
+            // Left unmarked if a file would not go, so the next start tries again.
+            if (removed.all { it }) {
+                done.parentFile?.mkdirs()
+                done.createNewFile()
+            }
+        }
+    }
+
+    private fun isFullEntry(file: File): Boolean = file.name.endsWith(".json") &&
+        runCatching { MonetJson.decodeFromString(Annotation.serializer(), file.readText()).depth == Depth.FULL }.getOrDefault(false)
 
     private fun entries(): Array<File> = dir.listFiles { f -> f.name.endsWith(".json") } ?: emptyArray()
 

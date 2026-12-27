@@ -166,6 +166,10 @@ class RemoteMonetApi(
                     close()
                 } catch (e: IOException) {
                     close(ApiException(null, e))
+                } catch (e: IllegalArgumentException) {
+                    // A row that cannot be parsed. The parser quotes it in its message, and a row
+                    // holds what was on the screen: only the type goes on.
+                    close(IllegalStateException("Unreadable stream row (${e.javaClass.name})"))
                 } catch (e: Exception) {
                     close(e)
                 }

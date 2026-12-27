@@ -1,9 +1,11 @@
 package dev.monet.app.core.auth
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Single owner of the signed-in session. Everything that needs a token asks [accessToken], which
@@ -26,7 +28,8 @@ class AuthRepository(
         store.save(api.signIn(email.trim(), password))
     }
 
-    suspend fun signOut() {
+    /** Once started it runs to the end, even if the screen that asked for it goes away. */
+    suspend fun signOut() = withContext(NonCancellable) {
         store.clear()
         onSignOut()
     }

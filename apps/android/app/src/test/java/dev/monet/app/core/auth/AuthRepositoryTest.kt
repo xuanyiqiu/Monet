@@ -1,6 +1,8 @@
 package dev.monet.app.core.auth
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -10,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
@@ -162,6 +166,31 @@ class AuthRepositoryTest {
             assertEquals(AuthException.Kind.NETWORK, e.kind)
         }
         assertEquals("r1", store.current()?.refreshToken)
+    }
+
+    @Test
+    fun `a caller cancelled right after the session is cleared does not stop the clean-up`() = runBlocking {
+        val caller = Job()
+        val real = PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "auth.preferences_pb") }
+        var cancelOnWrite = false
+        // The screen is destroyed as soon as the session is gone from disk.
+        val watched = object : DataStore<Preferences> by real {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                real.updateData(transform).also { if (cancelOnWrite) caller.cancel() }
+        }
+        val store = SessionStore(watched).also { it.save(Session("a", "r", 1)) }
+        var cleared = false
+        val repo = repo(store, onSignOut = {
+            delay(10)
+            cleared = true
+        }) { 500 to "" }
+        cancelOnWrite = true
+
+        CoroutineScope(Dispatchers.IO + caller).launch { repo.signOut() }.join()
+
+        assertTrue(caller.isCancelled)
+        assertNull(store.current())
+        assertTrue(cleared)
     }
 
     @Test

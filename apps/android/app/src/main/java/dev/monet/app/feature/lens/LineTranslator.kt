@@ -74,21 +74,27 @@ internal class LineTranslator(
     /** The units on screen at this moment; decides what is worth publishing and how a failure shows. */
     private val activeUnits: () -> List<ReadingUnit>,
     private val onChanged: () -> Unit,
-    private val onError: (Exception) -> Unit = {},
+    /** Gets the failure's type only: its message may quote the screen's text. */
+    private val onError: (String) -> Unit = {},
 ) {
     private class Line(val key: LineKey, val text: String, val active: Boolean)
 
-    private class Batch(val lines: List<Line>, val lang: LineLang, val surrounding: String?, val streamed: Boolean) {
+    private class Batch(
+        val lines: List<Line>,
+        val lang: LineLang,
+        val surrounding: String?,
+        val streamed: Boolean,
+        /** [LineIndex.generation] of the screen it was planned for. */
+        val generation: Int,
+    ) {
         /** Request id to line, for the lines not answered yet. Ids mean nothing outside this request. */
         val pending = LinkedHashMap<String, Line>().apply { lines.forEachIndexed { i, line -> put("$i", line) } }
-        /** [LineIndex.generation] when it was sent. */
-        var generation = 0
         var job: Job? = null
     }
 
     private class Failure(val note: UiText?, val at: Long)
 
-    private class Screen(val session: ReadingSession, val lang: LineLang, val contentBottom: Int)
+    private class Screen(val session: ReadingSession, val lang: LineLang, val contentBottom: Int, val generation: Int)
 
     private val queue = ArrayDeque<Batch>()
     private val inFlight = mutableListOf<Batch>()
@@ -105,8 +111,9 @@ internal class LineTranslator(
         // An old translation shows at once, and stays if asking again fails.
         index.peek(key)?.let { return it.toChip() }
         if (isOnItsWay(key)) return ChipText.Loading
-        val failure = failed[key] ?: return ChipText.Loading
-        return ChipText.Unavailable(failure.note)
+        failed[key]?.let { return ChipText.Unavailable(it.note) }
+        // The index was cleared (sign out) under this screen: nothing is coming for this line.
+        return if (screen?.let { isCleared(it.generation) } == true) ChipText.Unavailable(null) else ChipText.Loading
     }
 
     /** Looks [units] up on disk, so lines already known show at once. */
@@ -125,7 +132,7 @@ internal class LineTranslator(
         prepare(session.units, lang)
         // A newer call has taken over while the disk was being read.
         if (mine != turn) return
-        screen = Screen(session, lang, contentBottom)
+        screen = Screen(session, lang, contentBottom, index.generation)
         plan()
     }
 
@@ -147,6 +154,9 @@ internal class LineTranslator(
         val now = screen ?: return
         val (session, lang) = now.session to now.lang
         queue.clear()
+        inFlight.filter { isCleared(it.generation) }.forEach(::cancel)
+        // A screen read before a sign-out is not asked for again.
+        if (isCleared(now.generation)) return publishNow()
         val streamed = !support.isMissing(lang.server)
         val onScreen = session.units.mapTo(HashSet()) { lang.key(it.text) }
         fun isNeeded(batch: Batch) = batch.pending.values.any { it.key in onScreen }
@@ -169,7 +179,7 @@ internal class LineTranslator(
                 listOf(first) + active.drop(FIRST_BATCH_LINES).chunked(MAX_BATCH_LINES) + listOf(ahead)
             }
             batches.filter { it.isNotEmpty() }.forEach {
-                queue.add(Batch(it, lang, surrounding(session, lang, it, streamed), streamed))
+                queue.add(Batch(it, lang, surrounding(session, lang, it, streamed), streamed, now.generation))
             }
             pump()
         }
@@ -222,7 +232,7 @@ internal class LineTranslator(
     private fun pump() {
         while (inFlight.size < MAX_IN_FLIGHT) {
             val batch = queue.removeFirstOrNull() ?: return
-            batch.generation = index.generation
+            if (isCleared(batch.generation)) continue
             inFlight.add(batch)
             // Lazy, so the job is known before anything runs, even on an immediate dispatcher.
             val job = scope.launch(start = CoroutineStart.LAZY) { send(batch) }
@@ -256,13 +266,20 @@ internal class LineTranslator(
                 finish(batch, if (e.isOffline) uiText(R.string.common_unreachable) else e.problem?.title?.let { UiText.Raw(it) })
             }
         } catch (e: Exception) {
-            onError(e)
+            onError(e.javaClass.name)
             finish(batch, null)
         }
     }
 
     private fun answer(batch: Batch, answer: LineAnnotation) {
         if (batch !in inFlight) return
+        if (isCleared(batch.generation)) {
+            // Signed out since it was sent: the answers are nobody's, so stop asking.
+            cancel(batch)
+            pump()
+            publishSoon(batch.lines.map { it.key })
+            return
+        }
         val line = batch.pending.remove(answer.id) ?: return
         if (answer.translation.isBlank()) {
             fail(line, null)
@@ -300,6 +317,8 @@ internal class LineTranslator(
         failed[line.key] = Failure(note, clock())
         while (failed.size > MAX_FAILURES) failed.remove(failed.keys.first())
     }
+
+    private fun isCleared(generation: Int) = generation != index.generation
 
     private fun activeKeys(): Set<LineKey> {
         val lang = screen?.lang ?: return emptySet()
