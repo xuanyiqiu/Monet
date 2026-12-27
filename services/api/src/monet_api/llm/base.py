@@ -1,5 +1,6 @@
 import json
 import re
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -34,11 +35,18 @@ class LLMTruncated(LLMError):
     """The model hit its output cap (finish reason MAX_TOKENS): the JSON is cut, try another model."""
 
 
+def describe_error(e: BaseException) -> str:
+    """For logs: the type and where it was raised. Never the message, which may quote the text being
+    translated or the model's answer."""
+    return f"{type(e).__name__}\n{''.join(traceback.format_tb(e.__traceback__))}".rstrip()
+
+
 _depth: ContextVar[str] = ContextVar("llm_depth", default="full")
 
 
 def current_depth() -> str:
-    """ "fast" (Lens lines, Select) or "full": picks model order, hedge threshold, deadline, output cap."""
+    """ "fast" (Lens lines, Select) or "full": picks model order, hedge threshold, deadline, output cap.
+    "stream" (a streamed screen) only picks the output cap."""
     return _depth.get()
 
 

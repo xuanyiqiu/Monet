@@ -1,5 +1,7 @@
 import json
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -8,6 +10,7 @@ from monet_api.annotator import Annotator, EmptyTextError
 from monet_api.auth import current_user, rate_limited_user
 from monet_api.errors import Problem
 from monet_api.feedback import FeedbackItem
+from monet_api.routers.ndjson import NDJSONResponse
 from monet_api.schemas import (
     AnnotateLinesRequest,
     AnnotateLinesResponse,
@@ -15,6 +18,7 @@ from monet_api.schemas import (
     Annotation,
     FeedbackRequest,
     Health,
+    LineStreamEvent,
     Me,
 )
 
@@ -51,6 +55,24 @@ async def annotate_lines(
     body: AnnotateLinesRequest, user: str = Depends(rate_limited_user), a: Annotator = Depends(annotator)
 ) -> AnnotateLinesResponse:
     return await a.annotate_lines(body)
+
+
+@router.post(
+    "/annotate/lines/stream",
+    operation_id="annotateLinesStream",
+    response_class=NDJSONResponse,
+    responses={200: {"model": LineStreamEvent}},
+)
+async def annotate_lines_stream(
+    body: AnnotateLinesRequest, user: str = Depends(rate_limited_user), a: Annotator = Depends(annotator)
+) -> NDJSONResponse:
+    async def events() -> AsyncGenerator[str, None]:
+        async with aclosing(a.stream_lines(body)) as lines:
+            async for line in lines:
+                yield LineStreamEvent(type="line", line=line).model_dump_json()
+        yield LineStreamEvent(type="done").model_dump_json(exclude_none=True)
+
+    return NDJSONResponse(events())
 
 
 @router.post("/feedback", status_code=202, operation_id="sendFeedback")

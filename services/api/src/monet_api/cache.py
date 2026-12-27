@@ -8,6 +8,7 @@ from collections import OrderedDict
 from typing import Protocol
 
 log = logging.getLogger(__name__)
+REDIS_TIMEOUT_S = 0.2  # as for the rate limiter: a slow cache is worse than a miss
 
 
 def cache_key(*parts: str) -> str:
@@ -49,7 +50,9 @@ class TieredCache:
         if redis_url:
             import redis.asyncio as redis
 
-            self._redis = redis.from_url(redis_url)
+            self._redis = redis.from_url(
+                redis_url, socket_connect_timeout=REDIS_TIMEOUT_S, socket_timeout=REDIS_TIMEOUT_S
+            )
 
     async def get(self, key: str) -> dict | None:
         if (v := await self._mem.get(key)) is not None:
@@ -58,12 +61,12 @@ class TieredCache:
             return None
         try:
             raw = await self._redis.get(f"monet:{key}")
+            v = None if raw is None else json.loads(raw)
         except Exception as e:  # cache must never break a request
-            log.warning("redis get failed: %s", e)
+            log.warning("redis get failed: %s", type(e).__name__)
             return None
-        if raw is None:
+        if v is None:
             return None
-        v = json.loads(raw)
         await self._mem.set(key, v)
         return v
 
@@ -73,4 +76,4 @@ class TieredCache:
             try:
                 await self._redis.set(f"monet:{key}", json.dumps(value, ensure_ascii=False), ex=ttl_s)
             except Exception as e:
-                log.warning("redis set failed: %s", e)
+                log.warning("redis set failed: %s", type(e).__name__)

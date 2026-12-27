@@ -1,6 +1,7 @@
 """Deterministic provider for tests, CI and offline development. No network, no cost."""
 
 import json
+from collections.abc import AsyncIterator
 
 from monet_api.llm.base import LLMError
 
@@ -12,6 +13,14 @@ class FakeProvider:
     def __init__(self, fail: bool = False) -> None:
         self.fail = fail
         self.calls = 0
+
+    async def stream_text(self, system: str, user: str) -> AsyncIterator[str]:
+        self.calls += 1
+        if self.fail:
+            raise LLMError("fake provider configured to fail")
+        p = json.loads(user)
+        for number, text, *_ in p["lines"]:
+            yield f"{number}|[{p['target_lang']}] {text}\n"
 
     async def complete_json(self, system: str, user: str) -> dict:
         self.calls += 1

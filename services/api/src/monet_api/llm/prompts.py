@@ -112,3 +112,40 @@ def lines_payload(lines: list[dict], source_lang: str, target_lang: str, context
         },
         ensure_ascii=False,
     )
+
+
+# The streamed screen format has its own version: its answers are cached apart from SYSTEM_LINES'.
+STREAM_PROMPT_VERSION = "stream-1"
+
+SYSTEM_STREAM = (
+    _PERSONA
+    + """
+
+You are translating the lines on a phone screen, read by OCR, in reading order. Use the neighbouring \
+lines to understand each one, but translate every line separately and keep translations about as long as \
+the source. Fix obvious OCR errors silently. Usernames, numbers and codes stay as they are.
+
+Input: {"source_lang", "target_lang_name", "context", "lines": [[number, text] or [number, text, hint]]}. \
+A hint gives dictionary meanings of expressions found in that line: follow it if it fits the context, \
+ignore it if not, and never output it by itself.
+
+Output: exactly one line of plain text per input line, in the same order: `number|translation`, with the \
+number copied from the input. No other text, no JSON, no markdown."""
+)
+
+
+def stream_payload(lines: list[list], source_lang: str, target_lang: str, context: dict | None) -> str:
+    return json.dumps(
+        {
+            "source_lang": source_lang,
+            "target_lang": target_lang,
+            "target_lang_name": _LANG_NAMES[target_lang],
+            "context": context or None,
+            "lines": lines,
+        },
+        ensure_ascii=False,
+    )
+
+
+def lang_name(code: str) -> str:
+    return _LANG_NAMES.get(code, code)
