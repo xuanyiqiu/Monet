@@ -33,6 +33,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -168,8 +169,18 @@ class LineTranslatorTest {
         assertEquals(1, api.streams.size)
         assertEquals(listOf("line4", "line5", "line6", "line7", "line0", "line1", "line2", "line3"), api.streams[0].texts)
         assertEquals("screen-ocr", api.streams[0].request.context?.app)
+        // Every line is in the request: there is nothing to add to it.
+        assertNull(api.streams[0].request.context?.surrounding)
         assertEquals(1, queries.count { it.startsWith("SELECT k, translation") })
         assertEquals(8, api.streams[0].request.lines.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun `the surrounding text is only what the request leaves out`() = run {
+        index.put(lang.key("known"), LineValue("k", null, now))
+        request(session(listOf("first", "known", "last", "first。")))
+        assertEquals(listOf("first", "last"), api.streams[0].texts)
+        assertEquals("known", api.streams[0].request.context?.surrounding)
     }
 
     @Test
@@ -369,6 +380,8 @@ class LineTranslatorTest {
         api.streamStatus = 404
         request(session(lines(0..23), linesPerStep = 10))
         assertEquals(listOf(4, 6), api.calls.map { it.texts.size })
+        // A small batch keeps the whole page as context.
+        assertEquals(lines(0..23).joinToString(" "), api.calls[0].request.context?.surrounding)
         repeat(3) { i ->
             val call = api.calls[i]
             call.answer.complete(

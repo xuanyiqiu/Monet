@@ -78,7 +78,7 @@ internal class LineTranslator(
 ) {
     private class Line(val key: LineKey, val text: String, val active: Boolean)
 
-    private class Batch(val lines: List<Line>, val lang: LineLang, val surrounding: String, val streamed: Boolean) {
+    private class Batch(val lines: List<Line>, val lang: LineLang, val surrounding: String?, val streamed: Boolean) {
         /** Request id to line, for the lines not answered yet. Ids mean nothing outside this request. */
         val pending = LinkedHashMap<String, Line>().apply { lines.forEachIndexed { i, line -> put("$i", line) } }
         /** [LineIndex.generation] when it was sent. */
@@ -161,7 +161,6 @@ internal class LineTranslator(
         }
 
         if (lines.isNotEmpty()) {
-            val surrounding = session.units.joinToString(" ") { it.text }.take(MAX_CONTEXT_CHARS)
             val batches = if (streamed) {
                 lines.chunked(MAX_STREAM_LINES)
             } else {
@@ -169,10 +168,24 @@ internal class LineTranslator(
                 val first = active.take(FIRST_BATCH_LINES)
                 listOf(first) + active.drop(FIRST_BATCH_LINES).chunked(MAX_BATCH_LINES) + listOf(ahead)
             }
-            batches.filter { it.isNotEmpty() }.forEach { queue.add(Batch(it, lang, surrounding, streamed)) }
+            batches.filter { it.isNotEmpty() }.forEach {
+                queue.add(Batch(it, lang, surrounding(session, lang, it, streamed), streamed))
+            }
             pump()
         }
         publishNow()
+    }
+
+    /**
+     * The page text that helps translate [lines]. A stream carries the whole screen's lines, so only
+     * what it leaves out is added; a small batch needs the rest of the page, its own lines included.
+     */
+    private fun surrounding(session: ReadingSession, lang: LineLang, lines: List<Line>, streamed: Boolean): String? {
+        val sent = if (streamed) lines.mapTo(HashSet()) { it.key } else emptySet<LineKey>()
+        return session.units.filter { sent.isEmpty() || lang.key(it.text) !in sent }
+            .joinToString(" ") { it.text }
+            .take(MAX_CONTEXT_CHARS)
+            .ifEmpty { null }
     }
 
     /** The lines to ask for, in order, each key once. */
