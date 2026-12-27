@@ -11,7 +11,7 @@ wait for that call instead of making another (see `_Flight`).
 answers have no model expressions, so they are cached and shared apart from `annotate_lines`; it reuses
 that method's answers and calls, not the other way round.
 
-It can also explain each line's words (`glosses`). Those are written by the same call after all the
+It can also explain each line's words and expressions (`glosses`). Those are written by the same call after all the
 translations, cached under a key of their own and shared line by line like the translations.
 """
 
@@ -25,11 +25,12 @@ from dataclasses import dataclass
 
 from monet_api.cache import Cache, cache_key
 from monet_api.llm.base import LLMError, LLMProvider, depth_scope, describe_error
-from monet_api.llm.glosses import fit, parse_row, worth_keeping
+from monet_api.llm.glosses import Explanation, fit, parse_explanation, parse_row, same, worth_keeping
 from monet_api.llm.prompts import (
     GLOSS_PROMPT_VERSION,
     PROMPT_VERSION,
     STREAM_PROMPT_VERSION,
+    SYSTEM_EXPRESSIONS,
     SYSTEM_FULL,
     SYSTEM_GLOSS,
     SYSTEM_LINES,
@@ -39,7 +40,7 @@ from monet_api.llm.prompts import (
     lang_name,
     lines_payload,
     stream_payload,
-    stream_payload_words,
+    stream_payload_glosses,
 )
 from monet_api.llm.streaming import Glosses, Job, LineStreamer
 from monet_api.nlp.langdetect import detect
@@ -76,6 +77,7 @@ DEGRADED_NOTE = {
 _GLOSSED = (TokenKind.word, TokenKind.number)
 # about 8 output tokens a word: more would not fit the output cap or the time the meanings get
 MAX_GLOSSED_WORDS = 600
+EXPRESSION_COST = 3  # an explanation, counted in words
 
 
 class EmptyTextError(ValueError):
@@ -106,14 +108,24 @@ class _Flight:
 @dataclass(eq=False)
 class _Session:
     """A streamed call under way, shared line by line: `lines` holds each translation ("" if it failed)
-    as soon as it is known. `glosses` holds in the same way the (word, meaning) pairs of the lines whose
-    words it explains (None if it could not). Cancelled, like a `_Flight`, when nobody waits for any of its
+    as soon as it is known. `glosses` holds in the same way the {"words", "expressions"} pairs of the
+    lines it explains (None if it got nothing). Cancelled, like a `_Flight`, when nobody waits for any of its
     lines."""
 
     lines: dict[str, asyncio.Future[str]]
-    glosses: dict[str, asyncio.Future[list | None]]
+    glosses: dict[str, asyncio.Future[dict | None]]
     task: asyncio.Task | None = None
     waiters: int = 0
+
+
+@dataclass(slots=True)
+class _Wanted:
+    """What to explain of one line."""
+
+    index: int
+    cache_key: str
+    words: list[str]
+    expressions: list[str]
 
 
 @dataclass(slots=True)
@@ -440,29 +452,38 @@ class Annotator:
         facts = [f"{m.text} = {m.entry.meaning[:80]}" for m in a.matches[:3]]
         return "; ".join(facts) or None
 
-    def _words(self, a: Analysis, tgt: Lang) -> list[str]:
-        """The words of a line that get a meaning: those of the tokens its `line` event carries."""
-        tokens, _ = self._build(a, tgt, [], [], True, Depth.fast)
-        return [t.text for t in tokens if t.kind in _GLOSSED]
+    def _to_explain(self, a: Analysis, tgt: Lang) -> tuple[list[str], list[str]]:
+        """The words of a line that get a meaning (those of the tokens its `line` event carries; none if it
+        is already in the target language) and the expressions the dictionaries explain in another one."""
+        words = []
+        if a.lang != tgt:
+            tokens, _ = self._build(a, tgt, [], [], True, Depth.fast)
+            words = [t.text for t in tokens if t.kind in _GLOSSED]
+        foreign = {
+            same(text): text
+            for m in a.matches
+            if m.entry.notes_lang != tgt.value and (text := " ".join(a.text[m.start : m.end].split()))
+        }
+        return words, list(foreign.values())
 
     def _start_session(
         self,
         req: AnnotateLinesRequest,
         todo: dict[str, int],
-        explain: dict[str, tuple[int, str, list[str]]],
+        explain: dict[str, _Wanted],
         texts: list[str],
         langs: list[Lang],
         analyses: list[Analysis],
     ) -> _Session:
         """One streamed call that translates `todo` ({stream key: index of a line with it}), in that order,
-        and explains the words of `explain` ({stream key: (such an index, cache key, words)})."""
+        and explains what `explain` asks ({stream key: of one such line})."""
         loop = asyncio.get_running_loop()
         session = _Session(
             {key: loop.create_future() for key in todo}, {key: loop.create_future() for key in explain}
         )
         indexes = dict(todo)
-        for key, (i, _, _) in explain.items():
-            indexes.setdefault(key, i)
+        for key, wanted in explain.items():
+            indexes.setdefault(key, wanted.index)
         # numbers the text on screen cannot guess, so a line reading "3|..." cannot answer for another
         base = secrets.randbelow(800) + 100
         by_number = {base + n: (key, i) for n, (key, i) in enumerate(indexes.items())}
@@ -474,19 +495,24 @@ class Annotator:
             return " ".join(texts[i].split())
 
         def streamed(numbers: list[int]) -> tuple[str, str]:
-            lines, words, translating = [], [], False
+            lines, words, expressions, translating = [], [], [], False
             for n in numbers:
                 key, i = by_number[n]
                 hint = self._hint(analyses[i])
                 lines.append([n, one_line(i), hint] if hint else [n, one_line(i)])
                 translating = translating or (key in todo and not session.lines[key].done())
                 if key in explain and not session.glosses[key].done():
-                    words.append([n, explain[key][2]])
+                    if explain[key].words:
+                        words.append([n, explain[key].words])
+                    if explain[key].expressions:
+                        expressions.append([n, explain[key].expressions])
             payload = stream_payload(lines, source, tgt, ctx)
-            if not words:
+            if not (words or expressions):
                 return SYSTEM_STREAM, payload
             system = SYSTEM_STREAM_GLOSS if translating else SYSTEM_GLOSS
-            return system, stream_payload_words(payload, words)
+            if expressions:
+                system += SYSTEM_EXPRESSIONS
+            return system, stream_payload_glosses(payload, words, expressions)
 
         def whole(numbers: list[int]) -> tuple[str, str]:
             lines = [
@@ -504,18 +530,37 @@ class Annotator:
             session.lines[key].set_result(translation)
             self._store(key, {"translation": translation})
 
+        meanings: dict[str, list[str | None]] = {}  # by key, as far as its rows have come
+        explanations: dict[str, dict[str, str]] = {key: {} for key in explain}
+
+        def found(key: str) -> dict | None:
+            pairs = [
+                [w, m]
+                for w, m in zip(explain[key].words, meanings.get(key, []), strict=False)
+                if m is not None
+            ]
+            texts_found = [list(x) for x in explanations[key].items()]
+            return {"words": pairs, "expressions": texts_found} if pairs or texts_found else None
+
         def deliver_glosses(n: int, row: str) -> bool:
             key = by_number.get(n, (None, 0))[0]
             if key not in explain or session.glosses[key].done():
                 return False
-            _, gloss_key, words = explain[key]
-            meanings = fit(words, parse_row(row))
-            if all(m is None for m in meanings):
-                return False
-            pairs = [[w, m] for w, m in zip(words, meanings, strict=True) if m is not None]
-            session.glosses[key].set_result(pairs)
-            if worth_keeping(meanings):
-                self._store(gloss_key, {"words": pairs})
+            wanted = explain[key]
+            asked = {same(x) for x in wanted.expressions}
+            if isinstance(row, Explanation):
+                if (pair := parse_explanation(row)) and same(pair[0]) in asked:
+                    explanations[key][same(pair[0])] = pair[1]
+            else:
+                fitted = fit(wanted.words, parse_row(row))
+                if any(m is not None for m in fitted):
+                    meanings[key] = fitted
+            if (wanted.words and key not in meanings) or len(explanations[key]) < len(asked):
+                return False  # a line with a piece missing is sent when the call ends
+            value = found(key)
+            session.glosses[key].set_result(value)
+            if value and (not wanted.words or worth_keeping(meanings[key])):
+                self._store(wanted.cache_key, value)
             return True
 
         def translated() -> None:
@@ -530,7 +575,7 @@ class Annotator:
 
         def lose(key: str) -> None:
             if not session.glosses[key].done():
-                session.glosses[key].set_result(None)
+                session.glosses[key].set_result(found(key))
             if self._gloss_sessions.get(key) is session:
                 del self._gloss_sessions[key]
 
@@ -545,8 +590,8 @@ class Annotator:
         numbers = [n for n, (key, _) in by_number.items() if key in todo]
         glosses = None
         if explain:
-            wanted = {n: explain[key][2] for n, (key, _) in by_number.items() if key in explain}
-            glosses = Glosses(wanted, deliver_glosses, translated)
+            words = {n: explain[key].words for n, (key, _) in by_number.items() if key in explain}
+            glosses = Glosses(words, deliver_glosses, translated)
         session.task = asyncio.create_task(self.streamer.run(Job(streamed, whole), numbers, deliver, glosses))
         self._sessions.update(dict.fromkeys(todo, session))
         self._gloss_sessions.update(dict.fromkeys(explain, session))
@@ -557,7 +602,7 @@ class Annotator:
         self, req: AnnotateLinesRequest
     ) -> AsyncGenerator[LineAnnotation | LineGlosses, None]:
         """Every input line once, as soon as its translation is known: cached ones first. With
-        `req.glosses`, also the word meanings of a translated line, some time after it."""
+        `req.glosses`, also the meanings of a translated line's words and expressions, some time after it."""
         started = time.perf_counter()
         tgt = req.target_lang
         texts, langs, analyses, fast_keys = self._prepare(req)
@@ -570,36 +615,39 @@ class Annotator:
         for i, key in enumerate(keys):
             where.setdefault(key, []).append(i)
 
-        words: dict[str, list[str]] = {}  # stream key -> the words to explain
+        asked: dict[str, tuple[list[str], list[str]]] = {}  # stream key -> words and expressions to explain
         if req.glosses:
             for key, indexes in where.items():
-                i = indexes[0]
-                if langs[i] != tgt and (found_words := self._words(analyses[i], tgt)):
-                    words[key] = found_words
+                if any(to_explain := self._to_explain(analyses[indexes[0]], tgt)):
+                    asked[key] = to_explain
 
         async def cached(key: str) -> str | None:
             fast, own = await asyncio.gather(self._cached(fast_keys[where[key][0]]), self._cached(key))
             hit = fast or own
             return (hit["translation"].strip() or None) if hit else None
 
-        async def cached_glosses(key: str) -> list | None:
-            """Only if they still fit the words: the key ignores some differences between texts."""
+        async def cached_glosses(key: str) -> dict | None:
+            """Only if they still fit: the key ignores some differences between texts."""
             hit = await self._cached(key_of(GLOSS_PROMPT_VERSION, where[key][0]))
-            return hit["words"] if hit and worth_keeping(fit(words[key], hit["words"])) else None
+            words, expressions = asked[key]
+            if not hit or (words and not worth_keeping(fit(words, hit["words"]))):
+                return None
+            explained = {x for x, _ in hit["expressions"]}
+            return hit if all(same(x) in explained for x in expressions) else None
 
         found, found_glosses = await asyncio.gather(
             asyncio.gather(*(cached(k) for k in where)),
-            asyncio.gather(*(cached_glosses(k) for k in words)),
+            asyncio.gather(*(cached_glosses(k) for k in asked)),
         )
         known = {k: t for k, t in zip(where, found, strict=True) if t is not None}
-        explained = {k: g for k, g in zip(words, found_glosses, strict=True) if g is not None}
+        explained = {k: g for k, g in zip(asked, found_glosses, strict=True) if g is not None}
         sent: set[int] = set()
-        unexplained: set[int] = set()  # lines sent translated whose word meanings are still to be sent
+        unexplained: set[int] = set()  # lines sent translated whose meanings are still to be sent
 
         def line(i: int, translation: str) -> LineAnnotation:
             tokens, exprs = self._build(analyses[i], tgt, [], [], True, Depth.fast)  # dictionaries only
             sent.add(i)
-            if translation and keys[i] in words:
+            if translation and keys[i] in asked:
                 unexplained.add(i)
             elapsed = time.perf_counter() - started
             if self.metrics and len(sent) == 1:
@@ -621,13 +669,23 @@ class Annotator:
                 if keys[i] not in explained:
                     continue
                 unexplained.discard(i)
-                if pairs := explained[keys[i]]:
-                    tokens, _ = self._build(analyses[i], tgt, [], [], True, Depth.fast)
-                    glossed = [t.text for t in tokens if t.kind in _GLOSSED]
-                    meanings = iter(fit(glossed, pairs))
-                    row = [next(meanings) if t.kind in _GLOSSED else None for t in tokens]
-                    if any(row):
-                        out.append(LineGlosses(id=req.lines[i].id, glosses=row))
+                if not (value := explained[keys[i]]):
+                    continue
+                tokens, _ = self._build(analyses[i], tgt, [], [], True, Depth.fast)
+                glossed = [t.text for t in tokens if t.kind in _GLOSSED]
+                meanings = iter(fit(glossed, value["words"]))
+                row = [next(meanings) if t.kind in _GLOSSED else None for t in tokens]
+                told = dict(value["expressions"])
+                matches = sorted(analyses[i].matches, key=lambda m: m.start)  # as the line's expressions
+                exprs, news = [], any(row)
+                for m in matches:
+                    if m.entry.notes_lang == tgt.value:  # the dictionary already says it in this language
+                        exprs.append(m.entry.meaning)
+                    else:
+                        exprs.append(told.get(same(" ".join(texts[i][m.start : m.end].split()))))
+                        news = news or exprs[-1] is not None
+                if news:
+                    out.append(LineGlosses(id=req.lines[i].id, glosses=row, expressions=exprs))
             return out
 
         # No await from here to the waiter counts: claim every missing line or join whoever has it
@@ -635,16 +693,19 @@ class Annotator:
         explaining: dict[asyncio.Future, str] = {}  # -> stream key
         joined: dict[_Flight | _Session, None] = {}
         todo: dict[str, int] = {}
-        explain: dict[str, tuple[int, str, list[str]]] = {}
+        explain: dict[str, _Wanted] = {}
         budget = MAX_GLOSSED_WORDS
         for key, indexes in where.items():
-            if key in words and key not in explained:
+            if key in asked and key not in explained:
+                words, expressions = asked[key]
+                cost = len(words) + EXPRESSION_COST * len(expressions)
                 if session := self._gloss_sessions.get(key):
                     joined[session] = None
                     explaining[session.glosses[key]] = key
-                elif len(words[key]) <= budget:
-                    budget -= len(words[key])
-                    explain[key] = (indexes[0], key_of(GLOSS_PROMPT_VERSION, indexes[0]), words[key])
+                elif cost <= budget:
+                    budget -= cost
+                    cache_at = key_of(GLOSS_PROMPT_VERSION, indexes[0])
+                    explain[key] = _Wanted(indexes[0], cache_at, words, expressions)
             if key in known:
                 continue
             fast_key = fast_keys[indexes[0]]

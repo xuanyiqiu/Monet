@@ -153,7 +153,7 @@ def stream_payload(lines: list[list], source_lang: str, target_lang: str, contex
 
 
 # Word meanings asked for with the translations, or alone. Cached apart from the translations.
-GLOSS_PROMPT_VERSION = "gloss-1"
+GLOSS_PROMPT_VERSION = "gloss-2"
 
 _GLOSS_RULES = """one row per entry of "words", in the same order: `number|word=meaning;word=meaning`, with \
 every word of that entry, copied exactly, in its order, none skipped, merged or split. meaning = what the \
@@ -189,9 +189,20 @@ Numbers are copied from the input. No other text, no JSON, no markdown."""
 )
 
 
-def stream_payload_words(payload: str, words: list[list]) -> str:
-    """A `stream_payload` with the words to explain."""
-    return json.dumps({**json.loads(payload), "words": words}, ensure_ascii=False)
+# Added to either of the two above when some of the lines have expressions to explain.
+SYSTEM_EXPRESSIONS = """
+
+The input also has "expressions": [[number, [expression, ...]], ...]: slang, memes or idioms found in \
+some lines. Right after the row of words of such a line (in its place, if it has none), write one row per \
+expression: `number+|expression|explanation`, with a plus sign after the number, the expression copied \
+exactly, and the explanation in the language named by target_lang_name, 4-14 words: what it means in \
+THIS sentence."""
+
+
+def stream_payload_glosses(payload: str, words: list[list], expressions: list[list]) -> str:
+    """A `stream_payload` with the words and expressions to explain."""
+    extra = {"words": words} | ({"expressions": expressions} if expressions else {})
+    return json.dumps({**json.loads(payload), **extra}, ensure_ascii=False)
 
 
 def lang_name(code: str) -> str:
