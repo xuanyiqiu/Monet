@@ -365,7 +365,9 @@ private fun reuse(
         if (!inside) return Band(band, null, "old line reaches outside")
         if (old.under(before.mask)) return Band(band, null, "under the controls before")
         if (moved.under(mask)) return Band(band, null, "under the controls now")
-        lines += moved
+        // The band is inside the area, so what a box has above or below it is blank. Left there, a
+        // box could end up over the status bar, and the whole block it belongs to be dropped.
+        lines += moved.copy(top = maxOf(moved.top, area.top + 1f), bottom = minOf(moved.bottom, area.bottom - 1f))
     }
     return Band(band, lines, difference = best * DIFFERENCE_LIMIT)
 }

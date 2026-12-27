@@ -42,11 +42,11 @@ class SettleTimerTest {
     }
 
     @Test
-    fun `own changes cancel the need for a timer`() {
+    fun `resuming after our own screen cancels the need for a timer`() {
         val g = FrameGate()
         g.onFrame(frame(), 0)
         g.onFrame(frame(cells / 2), 100)
-        g.ownChange(200)
+        g.resume(200)
         assertFalse(g.isMoving)
     }
 }

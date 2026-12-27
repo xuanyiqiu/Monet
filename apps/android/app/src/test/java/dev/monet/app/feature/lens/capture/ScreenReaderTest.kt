@@ -92,6 +92,27 @@ class ScreenReaderTest {
     }
 
     @Test
+    fun `a reused box never reaches above the content area`() = runBlocking {
+        // OCR boxes can reach into the blank rows above their glyphs.
+        val line = article[8]
+        val reader = ScreenReader()
+        // The page goes out of sight under the toolbar, as it would under a status bar.
+        val area = contentStrip(SIZE, TOOLBAR_BOTTOM, NAV_TOP)
+        suspend fun read(scroll: Int) = reader.read(
+            render(article, scroll).profile(), area, emptyList(),
+            recognize = { strips -> strips.flatMap { fakeOcr(article, scroll, it) }.map { it.copy(top = it.top - 3) } },
+            early = { _, _, _ -> false },
+        )
+        // The line ends up two capture rows below the top of the content, its box one row above it.
+        val to = line.top - ((area.top + 2) * SCALE).toInt()
+        read(to - 150)
+        val moved = read(to)
+
+        val kept = moved.lines.single { it.text == line.text }
+        assertTrue("$kept above ${area.top}", kept.top > area.top)
+    }
+
+    @Test
     fun `a changed line inside a shifted page is read again`() {
         val changed = article.toMutableList()
         changed[11] = changed[11].copy(text = textOf(999, changed[11].text.length))

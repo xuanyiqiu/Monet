@@ -10,14 +10,14 @@ class RereadTrackerTest {
     private fun frame(changed: Int = 0) = ByteArray(cells) { if (it < changed) 200.toByte() else 10 }
 
     @Test
-    fun `an own change while moving still leaves the reread pending and the timer running`() {
+    fun `our own windows changing while moving still leaves the reread pending and the timer running`() {
         val gate = FrameGate()
         val tracker = RereadTracker()
         gate.onFrame(frame(), 0)
         assertEquals(FrameGate.Event.MOVING, gate.onFrame(frame(cells / 2), 100))
         tracker.onMoving()
 
-        gate.ownChange(200)
+        gate.resume(200)
 
         assertFalse(gate.isMoving)
         assertTrue(tracker.needsTimer(gate))

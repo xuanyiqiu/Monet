@@ -11,7 +11,7 @@ class FrameGateTest {
     private fun frame(changedCells: Int = 0, level: Int = 200) =
         ByteArray(cells) { if (it < changedCells) level.toByte() else 10 }
 
-    private fun gate() = FrameGate(changedFraction = 0.05f, motionFraction = 0.01f, settleMs = 300, suppressMs = 450, maxMovingMs = 4_000)
+    private fun gate() = FrameGate(changedFraction = 0.05f, motionFraction = 0.01f, settleMs = 300, transitionMs = 450, maxMovingMs = 4_000)
 
     @Test
     fun `a static screen never triggers`() {
@@ -57,27 +57,6 @@ class FrameGateTest {
         g.onFrame(frame(cells / 2), 100)
         g.onFrame(frame(cells / 2), 350)
         assertEquals(Event.SETTLED, g.onTick(410))
-    }
-
-    @Test
-    fun `own overlay changes are suppressed and become the new baseline`() {
-        val g = gate()
-        g.onFrame(frame(), 0)
-        g.ownChange(1_000)
-        // Our chips appear: a big change, but inside the suppression window.
-        assertEquals(Event.NONE, g.onFrame(frame(cells / 2), 1_100))
-        // Same picture after the window: it is the baseline now, so nothing happens.
-        assertEquals(Event.NONE, g.onFrame(frame(cells / 2), 1_600))
-        // The page then scrolls under the chips.
-        assertEquals(Event.MOVING, g.onFrame(frame(cells / 2, level = 90), 1_700))
-    }
-
-    @Test
-    fun `a scroll that starts right after the suppression window is still caught`() {
-        val g = gate()
-        g.ownChange(0)
-        g.onFrame(frame(cells / 2), 100)
-        assertEquals(Event.MOVING, g.onFrame(frame(), 500))
     }
 
     @Test

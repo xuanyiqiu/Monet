@@ -116,6 +116,7 @@ class LensService : Service() {
             recognizer = recognizer,
             capturer = { capturer },
             ownRegions = ::controlRegions,
+            ownZones = ::controlZones,
             prepareCapture = ::collapseForCapture,
             raiseBubble = ::raiseBubble,
             onOpenDetail = { text -> detail.open(text) },
@@ -276,6 +277,18 @@ class LensService : Service() {
         val location = IntArray(2)
         bubble.getLocationOnScreen(location)
         return listOf(SelRect(location[0], location[1], location[0] + bubble.width, location[1] + bubble.height))
+    }
+
+    /**
+     * Where the bubble or the pill is or is about to be: a window that was just moved or resized does
+     * not report its new place yet, but its parameters do.
+     */
+    private fun controlZones(): List<SelRect> {
+        if (bubbleView?.visibility != View.VISIBLE) return emptyList()
+        val height = host.px(if (expanded) PILL_MAX_HEIGHT else BubbleSize)
+        val slack = host.statusBarPx()
+        val zone = SelRect(bubbleParams.x, bubbleParams.y, bubbleParams.x + bubbleParams.width, bubbleParams.y + height + slack)
+        return controlRegions() + zone
     }
 
     private fun collapseForCapture(): Boolean {
