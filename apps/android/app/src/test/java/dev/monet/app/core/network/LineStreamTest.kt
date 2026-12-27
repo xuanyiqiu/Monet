@@ -82,7 +82,7 @@ class LineStreamTest {
         val ids = mutableListOf<String>()
         withTimeout(10_000) {
             api().annotateLinesStream(request).collect {
-                ids += it.id
+                ids += (it as LineEvent.Line).line.id
                 received.countDown()
             }
         }
@@ -95,6 +95,19 @@ class LineStreamTest {
     }
 
     @Test
+    fun `meanings are read, the flag is sent and unknown events are skipped`() = runBlocking {
+        serve({ _, out ->
+            out.startStream()
+            out.send(lineEvent("0"))
+            out.send("""{"type":"later","line":"not a line"}""" + "\n")
+            out.send("""{"type":"glosses","glosses":{"id":"0","glosses":["one",null]}}""" + "\n" + done)
+        })
+        val events = api().annotateLinesStream(request.copy(glosses = true)).toList()
+        assertEquals(2, events.size)
+        assertEquals(LineEvent.Glosses("0", listOf("one", null)), events[1])
+    }
+
+    @Test
     fun `a stream that ends without done fails after what arrived`() = runBlocking {
         serve({ _, out ->
             out.startStream()
@@ -102,7 +115,7 @@ class LineStreamTest {
         })
         val ids = mutableListOf<String>()
         try {
-            api().annotateLinesStream(request).collect { ids += it.id }
+            api().annotateLinesStream(request).collect { ids += (it as LineEvent.Line).line.id }
             fail("expected ApiException")
         } catch (e: ApiException) {
             assertNull(e.status)
@@ -238,10 +251,23 @@ class LineStreamTest {
     }
 
     @Test
+    fun `the fake sends the meanings after the lines, only when asked`() = runBlocking {
+        val request = AnnotateLinesRequest(listOf(LineInput("a", "这首歌真的yyds！"), LineInput("b", "x")), targetLang = Lang.EN)
+        val events = FakeMonetApi(latencyMs = 0).annotateLinesStream(request.copy(glosses = true)).toList()
+        assertEquals(3, events.size)
+        val line = (events[0] as LineEvent.Line).line
+        assertTrue(line.tokens.all { it.gloss == null })
+        val meanings = events[2] as LineEvent.Glosses
+        assertEquals("a", meanings.id)
+        assertEquals(line.tokens.size, meanings.glosses.size)
+        assertEquals("song", meanings.glosses[2])
+    }
+
+    @Test
     fun `the fake streams every line under its id`() = runBlocking {
         val lines = FakeMonetApi(latencyMs = 0).annotateLinesStream(
             AnnotateLinesRequest(listOf(LineInput("a", "这首歌真的yyds！"), LineInput("b", "x")), targetLang = Lang.EN),
-        ).toList()
+        ).toList().map { (it as LineEvent.Line).line }
         assertEquals(listOf("a", "b"), lines.map { it.id })
         assertTrue(lines[0].translation.isNotEmpty())
     }

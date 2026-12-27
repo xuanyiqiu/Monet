@@ -225,6 +225,7 @@
     <string name="lens_card_next">Next lines</string>
     <string name="lens_card_stop">Stop reading</string>
     <string name="lens_card_unavailable">Translation unavailable.</string>
+    <string name="lens_card_word_details">Words: reading and meaning</string>
     <string name="lens_card_open_details">Open details</string>
     <string name="lens_card_translation_expr">Translation, with an expression explained: %1$s</string>
     <string name="lens_card_translation">Translation: %1$s</string>

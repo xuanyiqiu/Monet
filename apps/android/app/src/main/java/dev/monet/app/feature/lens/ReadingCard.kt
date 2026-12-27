@@ -9,10 +9,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.ScrollState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -50,6 +56,27 @@ import androidx.compose.ui.res.stringResource
 import dev.monet.app.R
 import dev.monet.app.core.ui.asString
 import dev.monet.app.core.ui.uiText
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.sp
+import dev.monet.app.core.data.lines.LineExpression
+import dev.monet.app.core.data.lines.PackedDetails
+import dev.monet.app.core.network.FakeMonetApi
+import dev.monet.app.core.network.Lang
+import dev.monet.app.core.network.LineAnnotation
+import dev.monet.app.core.settings.PinyinStyle
+import dev.monet.app.feature.detail.Breakdown
+import dev.monet.app.feature.detail.BreakdownLook
+import dev.monet.app.feature.detail.scaled
+import dev.monet.app.feature.detail.underlineByToken
+import dev.monet.app.feature.detail.underlineStyle
+import dev.monet.app.feature.lens.capture.CARD_TONE_COLORS
+import dev.monet.app.feature.lens.capture.minCardAlpha
+import dev.monet.app.ui.theme.DarkMonetColors
+import kotlin.math.max
 
 class ReadingCardActions(
     val onPrevious: () -> Unit,
@@ -58,6 +85,9 @@ class ReadingCardActions(
     /** Tap on a translation: open the details of that source text. */
     val onOpenDetail: (String) -> Unit,
     val onRetry: () -> Unit,
+    val onToggleDetails: () -> Unit = {},
+    /** Tap on a word of the breakdown: say it, in its language. */
+    val onSpeak: (String, Lang) -> Unit = { _, _ -> },
 )
 
 /** The card is dark with light text in both system themes, so it reads over any page. */
@@ -66,13 +96,24 @@ internal val CardText = Color(PAPER_LIGHT_THEME)
 private val CardTextMuted = Color(CARD_TEXT_COLORS[1])
 private val CardAccent = Color(CARD_TEXT_COLORS[2])
 
-private fun TextStyle.scaled(scale: Float): TextStyle = copy(
-    fontSize = fontSize * scale,
-    lineHeight = if (lineHeight.isSpecified) lineHeight * scale else lineHeight,
+/** The dark theme's colours, with the card's own text colours, for the word details. */
+private val CardColors = DarkMonetColors.copy(
+    ink = CardText,
+    inkMuted = CardTextMuted,
+    // The dark theme's faint ink is unreadable here.
+    inkFaint = CardTextMuted,
+    tone1 = Color(CARD_TONE_COLORS[0]),
+    tone2 = Color(CARD_TONE_COLORS[1]),
+    tone3 = Color(CARD_TONE_COLORS[2]),
+    tone4 = Color(CARD_TONE_COLORS[3]),
+    tone5 = CardTextMuted,
 )
 
-private val androidx.compose.ui.unit.TextUnit.isSpecified: Boolean
-    get() = this != androidx.compose.ui.unit.TextUnit.Unspecified
+/** The opacity that keeps the tone colours readable over a white page. */
+internal val CARD_DETAILS_MIN_ALPHA = minCardAlpha(INK_LIGHT_THEME, CARD_TEXT_COLORS + CARD_TONE_COLORS)
+
+/** The width a meaning gets under its word, at text scale 1 and font scale 1. */
+private val GLOSS_WIDTH = 64.sp
 
 /**
  * A short, clean card for the active units: their translations, the progress and previous / next /
@@ -91,28 +132,40 @@ fun ReadingCard(
     val session = state.session
     val shape = RoundedCornerShape(Radius.md)
     // A new step starts at the top of its text, not where the previous one was scrolled to.
-    val scroll = remember(session.index, session.linesPerStep) { ScrollState(0) }
+    // Lazy, so a long step with details open only draws the lines in sight.
+    val list = remember(session.index, session.linesPerStep) { LazyListState() }
+    val alpha = if (state.detailsOpen) max(state.cardAlpha, CARD_DETAILS_MIN_ALPHA) else state.cardAlpha
     Column(
         modifier
             .fillMaxWidth()
-            .onSizeChanged { onHeight(it.height) }
             .shadow(2.dp, shape)
-            .background(CardSurface.copy(alpha = state.cardAlpha), shape)
+            .background(CardSurface.copy(alpha = alpha), shape)
+            // Follows "remove animations". The height above is the one it is heading to.
+            .animateContentSize(tween(200))
+            .onSizeChanged { onHeight(it.height) }
             .heightIn(max = maxHeight)
             .padding(start = Spacing.x4, end = Spacing.x2, top = Spacing.x3, bottom = Spacing.x1),
     ) {
-        Column(
+        LazyColumn(
             Modifier
                 .weight(1f, fill = false)
-                .verticalScroll(scroll)
                 .padding(end = Spacing.x2),
-            verticalArrangement = Arrangement.spacedBy(Spacing.x2),
+            state = list,
+            verticalArrangement = Arrangement.spacedBy(if (state.detailsOpen) Spacing.x4 else Spacing.x2),
         ) {
             if (session.active.isEmpty()) {
-                Text(stringResource(R.string.lens_card_nothing_more), style = t.body.scaled(state.textScale), color = CardTextMuted)
+                item {
+                    Text(stringResource(R.string.lens_card_nothing_more), style = t.body.scaled(state.textScale), color = CardTextMuted)
+                }
             }
-            session.active.forEach { unit ->
-                CardLine(unit, state.translations[unit.id] ?: ChipText.Loading, state.textScale, actions)
+            items(session.active, key = { it.id }) { unit ->
+                val text = state.translations[unit.id] ?: ChipText.Loading
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
+                    CardLine(unit, text, state.textScale, actions)
+                    if (state.detailsOpen && text is ChipText.Text) {
+                        CardDetails(text, state.pinyinStyle, state.textScale, actions.onSpeak)
+                    }
+                }
             }
         }
         val progressLabel = session.label.asString()
@@ -124,6 +177,7 @@ fun ReadingCard(
                 color = CardTextMuted,
                 modifier = Modifier.weight(1f).semantics { contentDescription = progressDescription },
             )
+            DetailsToggle(state.detailsOpen, actions.onToggleDetails)
             CardIcon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.lens_card_previous), enabled = session.hasPrev, onClick = actions.onPrevious)
             CardIcon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.lens_card_next), enabled = session.hasNext, onClick = actions.onNext)
             CardIcon(Icons.Outlined.Close, stringResource(R.string.lens_card_stop), enabled = true, onClick = actions.onClose)
@@ -164,6 +218,64 @@ private fun CardLine(unit: ReadingUnit, text: ChipText, scale: Float, actions: R
     }
 }
 
+/** Each word with its reading and meaning, then the line's expressions. */
+@Composable
+private fun CardDetails(line: ChipText.Text, style: PinyinStyle, scale: Float, onSpeak: (String, Lang) -> Unit) {
+    val packed = line.details ?: return
+    // Unpacked once per line shown, not on every update of the card.
+    val details = remember(packed) { packed.unpack() } ?: return
+    val underline = remember(details) {
+        underlineByToken(details.tokens.size, details.expressions.map { Triple(it.tokenStart, it.tokenEnd, it.kind) })
+    }
+    val glossWidth = with(LocalDensity.current) { GLOSS_WIDTH.toDp() }
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
+        Breakdown(
+            details.tokens,
+            details.lang,
+            style,
+            underline,
+            onSpeakToken = { onSpeak(it, details.lang) },
+            look = BreakdownLook(CardColors, scale, glossWidth, showGlosses = showsGlosses(packed, line.awaitingGlosses)),
+        )
+        details.expressions.forEach { ExpressionRow(it, scale) }
+    }
+}
+
+/** Room for meanings is kept while they may come, and given up when they will not. */
+internal fun showsGlosses(details: PackedDetails, awaiting: Boolean): Boolean = details.glossed || awaiting
+
+@Composable
+private fun ExpressionRow(expression: LineExpression, scale: Float) {
+    val t = Monet.type
+    val accent = if (expression.kind.underlineStyle() == UnderlineStyle.INDIGO_DOTTED) CardColors.indigo else CardColors.seal
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)) { append(expression.text) }
+            append("  ")
+            append(expression.meaning)
+        },
+        style = t.body.scaled(scale),
+        color = CardText,
+    )
+}
+
+@Composable
+private fun DetailsToggle(open: Boolean, onToggle: () -> Unit) {
+    IconToggleButton(
+        checked = open,
+        onCheckedChange = { onToggle() },
+        modifier = Modifier
+            .size(44.dp)
+            .background(if (open) CardAccent.copy(alpha = 0.18f) else Color.Transparent, CircleShape),
+    ) {
+        Icon(
+            Icons.AutoMirrored.Outlined.MenuBook,
+            contentDescription = stringResource(R.string.lens_card_word_details),
+            tint = if (open) CardAccent else CardText,
+        )
+    }
+}
+
 @Composable
 private fun CardIcon(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(44.dp)) {
@@ -185,6 +297,24 @@ private fun previewState(translation: ChipText) = ReadingUiState(
 )
 
 private val previewActions = ReadingCardActions({}, {}, {}, {}, {})
+
+private fun previewDetails(open: Boolean): ReadingUiState {
+    val sample = FakeMonetApi.Samples.chengyu
+    val line = LineAnnotation(sample.id, sample.text, sample.sourceLang, sample.translation, sample.tokens, sample.expressions)
+    return previewState(ChipText.Text(sample.translation, UnderlineStyle.INDIGO_DOTTED, PackedDetails.of(line))).copy(detailsOpen = open)
+}
+
+@Preview(name = "Reading card details closed", widthDp = 360)
+@Composable
+private fun ReadingCardClosedPreview() {
+    MonetTheme(darkTheme = false) { ReadingCard(previewDetails(open = false), previewActions, 420.dp, Modifier.padding(Spacing.x2)) }
+}
+
+@Preview(name = "Reading card details open", widthDp = 360)
+@Composable
+private fun ReadingCardOpenPreview() {
+    MonetTheme(darkTheme = false) { ReadingCard(previewDetails(open = true), previewActions, 420.dp, Modifier.padding(Spacing.x2)) }
+}
 
 @Preview(name = "Reading card light", showBackground = true, widthDp = 360, backgroundColor = 0xFFFFFFFF)
 @Composable

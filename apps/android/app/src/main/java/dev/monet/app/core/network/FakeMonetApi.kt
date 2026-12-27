@@ -33,11 +33,19 @@ class FakeMonetApi(
         return AnnotateLinesResponse(request.targetLang, request.lines.map { lineOf(it, request.targetLang) })
     }
 
-    override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineAnnotation> = flow {
+    override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineEvent> = flow {
         delay(latencyMs)
-        request.lines.forEach {
+        // Like the server: the translations first, then what each word means.
+        val meanings = request.lines.map { input ->
             delay(lineDelayMs)
-            emit(lineOf(it, request.targetLang))
+            val line = lineOf(input, request.targetLang)
+            emit(LineEvent.Line(line.copy(tokens = line.tokens.map { it.copy(gloss = null) })))
+            LineEvent.Glosses(line.id, line.tokens.map { it.gloss }) to line.translation.isNotEmpty()
+        }
+        if (request.glosses != true) return@flow
+        meanings.filter { it.second }.forEach {
+            delay(lineDelayMs)
+            emit(it.first)
         }
     }
 

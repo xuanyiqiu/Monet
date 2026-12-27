@@ -30,6 +30,36 @@ class CardPlacementTest {
         assertFalse(cardAtTop(SelRect(0, 1800, 100, 1900), screen, cardHeight = 500))
     }
 
+    private fun slot(highlight: SelRect?) = openCardSlot(
+        highlight, screen, topInset = 80, bottomInset = 100, margin = 20,
+        maxHeight = 1_200, minHeight = 480, fallbackHeight = 840,
+    )
+
+    @Test
+    fun `the open card takes the strip with room and never covers the highlight`() {
+        assertEquals(CardSlot(false, 1_200), slot(null))
+        assertEquals(CardSlot(false, 1_200), slot(SelRect(0, 300, 900, 400)))
+        assertEquals(CardSlot(true, 1_200), slot(SelRect(0, 1_800, 900, 1_900)))
+        // Neither strip holds all of it: the roomier one, shrunk to fit.
+        assertEquals(CardSlot(false, 2_400 - 100 - 20 - 1_300), slot(SelRect(0, 900, 900, 1_300)))
+        assertEquals(CardSlot(true, 1_300 - 80 - 20), slot(SelRect(0, 1_300, 900, 1_600)))
+    }
+
+    @Test
+    fun `a highlight that fills the screen leaves the card its closed height`() {
+        assertEquals(CardSlot(true, 840), slot(SelRect(0, 200, 900, 2_200)))
+    }
+
+    @Test
+    fun `tone colours are readable on the card with details open`() {
+        val alpha = cardAlpha(0.70f, INK_LIGHT_THEME, CARD_TEXT_COLORS + CARD_TONE_COLORS)
+        val onWhite = blendOnWhite(INK_LIGHT_THEME, alpha)
+        (CARD_TEXT_COLORS + CARD_TONE_COLORS).forEach { color ->
+            assertTrue("contrast for ${Integer.toHexString(color)}", contrastRatio(onWhite, color) >= 4.5)
+        }
+        assertTrue(alpha < 1f)
+    }
+
     @Test
     fun `card opacity never drops below what keeps the text readable`() {
         val floor = minCardAlpha(INK_LIGHT_THEME)

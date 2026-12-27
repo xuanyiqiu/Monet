@@ -127,7 +127,7 @@ class RemoteMonetApi(
         body?.let { runCatching { MonetJson.decodeFromString(Problem.serializer(), it) }.getOrNull() }
             ?: Problem(title = message, status = code)
 
-    override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineAnnotation> = callbackFlow {
+    override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineEvent> = callbackFlow {
         val body = MonetJson.encodeToString(AnnotateLinesRequest.serializer(), request)
         val call = http.newCall(
             Request.Builder()
@@ -154,13 +154,16 @@ class RemoteMonetApi(
                             val row = source.readUtf8Line() ?: throw IOException("The stream ended early")
                             if (row.isBlank()) continue
                             val event = MonetJson.parseToJsonElement(row).jsonObject
-                            when (event["type"]?.jsonPrimitive?.content) {
+                            // Types this version does not know are skipped.
+                            val next: LineEvent? = when (event["type"]?.jsonPrimitive?.content) {
                                 "done" -> break
-                                "line" -> {
-                                    val line = MonetJson.decodeFromJsonElement(LineStreamEvent.serializer(), event).line
-                                    if (line != null && trySendBlocking(line).isFailure) return
-                                }
+                                "line" -> MonetJson.decodeFromJsonElement(LineStreamEvent.serializer(), event)
+                                    .line?.let { line -> LineEvent.Line(line) }
+                                "glosses" -> MonetJson.decodeFromJsonElement(LineStreamEvent.serializer(), event)
+                                    .glosses?.let { g -> LineEvent.Glosses(g.id, g.glosses) }
+                                else -> null
                             }
+                            if (next != null && trySendBlocking(next).isFailure) return
                         }
                     }
                     close()

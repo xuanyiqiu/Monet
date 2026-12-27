@@ -2,6 +2,7 @@ package dev.monet.app.feature.detail
 
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -52,6 +53,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -199,30 +204,68 @@ private fun ActionButton(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Breakdown(a: Annotation, style: PinyinStyle, onSpeakToken: (String) -> Unit) {
-    val underline = remember(a) { underlineByToken(a) }
+    val underline = remember(a) {
+        underlineByToken(a.tokens.size, a.expressions.map { Triple(it.tokenStart, it.tokenEnd, it.kind) })
+    }
+    Breakdown(a.tokens, a.sourceLang, style, underline, onSpeakToken)
+}
+
+/**
+ * How [Breakdown] draws outside the detail sheet: its own [colors] and text [scale]. With a
+ * [glossWidth] each meaning gets a box of that width and two rows, so a meaning that arrives later
+ * moves nothing; [showGlosses] false leaves the box out.
+ */
+internal class BreakdownLook(
+    val colors: MonetColors,
+    val scale: Float = 1f,
+    val glossWidth: Dp? = null,
+    val showGlosses: Boolean = true,
+)
+
+/** The words of a text as a flow of cells: reading on top, the word, its meaning below. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun Breakdown(
+    tokens: List<Token>,
+    lang: Lang,
+    style: PinyinStyle,
+    underline: Map<Int, UnderlineStyle>,
+    onSpeakToken: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    look: BreakdownLook = BreakdownLook(Monet.colors),
+) {
     FlowRow(
+        modifier,
         horizontalArrangement = Arrangement.spacedBy(Spacing.x1),
         verticalArrangement = Arrangement.spacedBy(Spacing.x3),
     ) {
-        a.tokens.forEachIndexed { i, token ->
+        tokens.forEachIndexed { i, token ->
             if (token.kind == TokenKind.SPACE) {
                 Box(Modifier.width(Spacing.x2))
             } else {
-                TokenCell(token, a.sourceLang, style, underline[i], onSpeakToken)
+                TokenCell(token, lang, style, underline[i], onSpeakToken, look)
             }
         }
     }
 }
 
-private fun underlineByToken(a: Annotation): Map<Int, UnderlineStyle> = buildMap {
-    a.expressions.forEach { e ->
-        for (i in e.tokenStart until minOf(e.tokenEnd, a.tokens.size)) put(i, e.kind.underlineStyle())
+/** Which tokens to underline, from each expression's first token, end token and kind. */
+internal fun underlineByToken(tokenCount: Int, expressions: List<Triple<Int, Int, ExpressionKind>>): Map<Int, UnderlineStyle> = buildMap {
+    expressions.forEach { (start, end, kind) ->
+        for (i in start.coerceAtLeast(0) until minOf(end, tokenCount)) put(i, kind.underlineStyle())
     }
 }
 
 @Composable
-private fun TokenCell(token: Token, lang: Lang, style: PinyinStyle, underline: UnderlineStyle?, onSpeak: (String) -> Unit) {
-    val c = Monet.colors
+private fun TokenCell(
+    token: Token,
+    lang: Lang,
+    style: PinyinStyle,
+    underline: UnderlineStyle?,
+    onSpeak: (String) -> Unit,
+    look: BreakdownLook,
+) {
+    val c = look.colors
     val t = Monet.type
     val ruby = rubyText(token, lang, style, c)
     val description = listOfNotNull(token.text, token.pinyin ?: token.ipa, token.gloss).joinToString(", ")
@@ -235,20 +278,36 @@ private fun TokenCell(token: Token, lang: Lang, style: PinyinStyle, underline: U
             .padding(horizontal = Spacing.x1),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(ruby, style = if (lang == Lang.ZH) t.ruby else t.ipa, textAlign = TextAlign.Center, color = c.inkMuted)
+        Text(ruby, style = (if (lang == Lang.ZH) t.ruby else t.ipa).scaled(look.scale), textAlign = TextAlign.Center, color = c.inkMuted)
         Text(
             token.text,
-            style = if (lang == Lang.ZH) t.hanzi.copy(fontSize = t.reading.fontSize * 1.2f) else t.reading,
+            style = (if (lang == Lang.ZH) t.hanzi.copy(fontSize = t.reading.fontSize * 1.2f) else t.reading).scaled(look.scale),
             color = if (token.kind == TokenKind.PUNCT) c.inkFaint else c.ink,
             modifier = Modifier.expressionUnderline(underline, c),
         )
-        Text(
-            token.gloss.orEmpty(),
-            style = t.ruby,
-            textAlign = TextAlign.Center,
-            color = c.inkFaint,
-            modifier = Modifier.widthIn(max = 96.dp),
-        )
+        val glossWidth = look.glossWidth
+        if (glossWidth == null) {
+            Text(
+                token.gloss.orEmpty(),
+                style = t.ruby,
+                textAlign = TextAlign.Center,
+                color = c.inkFaint,
+                modifier = Modifier.widthIn(max = 96.dp),
+            )
+        } else if (look.showGlosses && token.kind != TokenKind.PUNCT) {
+            // Fades in when it arrives; one that is there from the start just shows.
+            val shown by animateFloatAsState(if (token.gloss == null) 0f else 1f, tween(200), label = "gloss")
+            Text(
+                token.gloss.orEmpty(),
+                style = t.ruby.scaled(look.scale),
+                textAlign = TextAlign.Center,
+                color = c.inkFaint,
+                minLines = 2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.width(glossWidth * look.scale).alpha(shown),
+            )
+        }
     }
 }
 
@@ -304,6 +363,12 @@ private fun Modifier.expressionUnderline(style: UnderlineStyle?, c: MonetColors)
             }
         }
     }
+}
+
+internal fun TextStyle.scaled(scale: Float): TextStyle = if (scale == 1f) {
+    this
+} else {
+    copy(fontSize = fontSize * scale, lineHeight = if (lineHeight.isSpecified) lineHeight * scale else lineHeight)
 }
 
 // ---- Expression card -----------------------------------------------------------------------

@@ -4,7 +4,13 @@ import dev.monet.app.feature.detail.UnderlineStyle
 import java.io.File
 
 /** What the Lens shows for a line. */
-data class LineValue(val translation: String, val hint: UnderlineStyle?, val storedAt: Long)
+data class LineValue(
+    val translation: String,
+    val hint: UnderlineStyle?,
+    val storedAt: Long,
+    /** The word-by-word breakdown, still packed; null when the server sent no words. */
+    val details: PackedDetails? = null,
+)
 
 /** A stored line and when it was last used. */
 class StoredLine(val value: LineValue, val usedAt: Long)
@@ -35,11 +41,11 @@ class LineDisk(
         val found = HashMap<LineKey, StoredLine>()
         keys.chunked(MAX_VARIABLES).forEach { chunk ->
             db.query(
-                "SELECT k, translation, hint, stored_at, used_at FROM lines WHERE k IN (${marks(chunk.size)})",
+                "SELECT k, translation, hint, stored_at, used_at, details FROM lines WHERE k IN (${marks(chunk.size)})",
                 chunk.map { it.hex },
             ).forEach { row ->
                 val hint = UnderlineStyle.entries.firstOrNull { it.name == row[2] }
-                val value = LineValue(row[1]!!, hint, row[3]!!.toLong())
+                val value = LineValue(row[1]!!, hint, row[3]!!.toLong(), row[5]?.let(::PackedDetails))
                 found[LineKey(row[0]!!)] = StoredLine(value, row[4]!!.toLong())
             }
         }
@@ -58,8 +64,8 @@ class LineDisk(
             values.forEach { (key, value) ->
                 val size = sizeOf(value)
                 db.execute(
-                    "INSERT OR REPLACE INTO lines (k, translation, hint, stored_at, used_at, bytes) VALUES (?, ?, ?, ?, ?, ?)",
-                    listOf(key.hex, value.translation, value.hint?.name, value.storedAt, now, size),
+                    "INSERT OR REPLACE INTO lines (k, translation, hint, stored_at, used_at, bytes, details) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    listOf(key.hex, value.translation, value.hint?.name, value.storedAt, now, size, value.details?.encoded),
                 )
                 rows++
                 bytes += size
@@ -119,9 +125,14 @@ class LineDisk(
                 file.parentFile?.mkdirs()
                 val opened = open(file)
                 db = opened
+                // A cache from an older version has other columns: it is dropped, not converted.
+                if (opened.query("PRAGMA user_version").single()[0] != SCHEMA) {
+                    opened.execute("DROP TABLE IF EXISTS lines")
+                    opened.execute("PRAGMA user_version = $SCHEMA")
+                }
                 opened.execute(
                     "CREATE TABLE IF NOT EXISTS lines (k TEXT PRIMARY KEY NOT NULL, translation TEXT NOT NULL, " +
-                        "hint TEXT, stored_at INTEGER NOT NULL, used_at INTEGER NOT NULL, bytes INTEGER NOT NULL) WITHOUT ROWID",
+                        "hint TEXT, stored_at INTEGER NOT NULL, used_at INTEGER NOT NULL, bytes INTEGER NOT NULL, details TEXT) WITHOUT ROWID",
                 )
                 opened.execute("CREATE INDEX IF NOT EXISTS lines_used ON lines (used_at, bytes)")
                 val totals = opened.query("SELECT COUNT(*), TOTAL(bytes) FROM lines").single()
@@ -148,6 +159,7 @@ class LineDisk(
     companion object {
         const val MAX_ROWS = 20_000
         const val MAX_BYTES = 10L * 1024 * 1024
+        private const val SCHEMA = "1"
 
         /** SQLite's default limit on `?` is 999. */
         private const val MAX_VARIABLES = 500
@@ -155,6 +167,7 @@ class LineDisk(
         /** The key twice (table and index), the numbers and the page overhead. */
         private const val ROW_OVERHEAD = 150
 
-        fun sizeOf(value: LineValue): Long = value.translation.toByteArray().size + ROW_OVERHEAD.toLong()
+        fun sizeOf(value: LineValue): Long =
+            value.translation.toByteArray().size + (value.details?.encoded?.toByteArray()?.size ?: 0) + ROW_OVERHEAD.toLong()
     }
 }

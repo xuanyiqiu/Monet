@@ -224,6 +224,7 @@
     <string name="lens_card_next">下一组</string>
     <string name="lens_card_stop">停止阅读</string>
     <string name="lens_card_unavailable">暂时无法翻译。</string>
+    <string name="lens_card_word_details">逐词读音和释义</string>
     <string name="lens_card_open_details">打开详情</string>
     <string name="lens_card_translation_expr">翻译，含表达解释：%1$s</string>
     <string name="lens_card_translation">翻译：%1$s</string>

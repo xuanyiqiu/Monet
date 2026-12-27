@@ -35,6 +35,8 @@ data class Settings(
     val onboardingDone: Boolean = false,
     /** The "Android will ask to capture your screen" notice was shown once. */
     val captureExplained: Boolean = false,
+    /** The Lens card shows each word's reading and meaning. */
+    val cardDetails: Boolean = false,
 )
 
 /** Pure mapping so it can be unit tested without Android. */
@@ -54,6 +56,7 @@ internal fun Preferences.toSettings(): Settings {
         authToken = this[Keys.authToken] ?: d.authToken,
         onboardingDone = this[Keys.onboardingDone] ?: d.onboardingDone,
         captureExplained = this[Keys.captureExplained] ?: d.captureExplained,
+        cardDetails = this[Keys.cardDetails] ?: d.cardDetails,
     )
 }
 
@@ -74,6 +77,7 @@ private object Keys {
     val authToken = stringPreferencesKey("auth_token")
     val onboardingDone = booleanPreferencesKey("onboarding_done")
     val captureExplained = booleanPreferencesKey("capture_explained")
+    val cardDetails = booleanPreferencesKey("card_details")
 }
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -96,4 +100,5 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
     suspend fun setAuthToken(value: String) = store.edit { it[Keys.authToken] = value }
     suspend fun setOnboardingDone(value: Boolean) = store.edit { it[Keys.onboardingDone] = value }
     suspend fun setCaptureExplained(value: Boolean) = store.edit { it[Keys.captureExplained] = value }
+    suspend fun setCardDetails(value: Boolean) = store.edit { it[Keys.cardDetails] = value }
 }

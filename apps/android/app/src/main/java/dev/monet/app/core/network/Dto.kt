@@ -147,6 +147,8 @@ data class AnnotateLinesRequest(
     @SerialName("source_lang") val sourceLang: SourceLang = SourceLang.AUTO,
     @SerialName("target_lang") val targetLang: Lang,
     val context: AnnotationContext? = null,
+    /** Only for the streamed call: also send what each word means. */
+    val glosses: Boolean? = null,
 )
 
 @Serializable
@@ -165,9 +167,13 @@ data class AnnotateLinesResponse(
     val lines: List<LineAnnotation>,
 )
 
-/** One line of the `annotate/lines/stream` answer. [type] is `line` or `done`. */
+/** One line of the `annotate/lines/stream` answer. [type] is `line`, `glosses` or `done`. */
 @Serializable
-data class LineStreamEvent(val type: String, val line: LineAnnotation? = null)
+data class LineStreamEvent(val type: String, val line: LineAnnotation? = null, val glosses: LineGlosses? = null)
+
+/** One entry per token of the line's `tokens`: what the word means here, or null. */
+@Serializable
+data class LineGlosses(val id: String, val glosses: List<String?>)
 
 @Serializable
 data class Document(
