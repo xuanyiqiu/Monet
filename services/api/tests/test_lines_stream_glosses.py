@@ -126,7 +126,7 @@ def test_parser_cut_at_every_byte():
     want = [(101, "uno = 1; dos"), (102, "二")]
     rows = [(101, "我=yo;喜欢＝gustar；茶=té | verde"), (102, "很=muy"), (103, "x=y")]
     for cut in range(len(reply) + 1):
-        parser, lines, got = LineParser(glosses=True), [], []
+        parser, lines, got = LineParser(words={103: ["x"]}), [], []
         head = reply[:cut].decode(errors="ignore")
         for delta in (head, reply.decode()[len(head) :]):
             lines += parser.feed(delta)
@@ -135,15 +135,58 @@ def test_parser_cut_at_every_byte():
         assert got + parser.take_glosses() == rows, cut
 
 
-def test_parser_without_the_separator_and_without_glosses():
+WORDS = {101: ["ni", "hao"], 102: ["zai", "jian"]}
+
+
+@pytest.mark.parametrize(
+    ("reply", "lines", "rows"),
+    [
+        # no `==` and a line left out: its meanings are not its translation
+        ("102|Bye\n101|ni=you;hao=good\n", [(102, "Bye")], [(101, "ni=you;hao=good")]),
+        ("101|ni＝you；hao=good\n102|Bye\n", [(102, "Bye")], [(101, "ni＝you；hao=good")]),
+        # a `=` in a translation, repeated or not, does not end the translations
+        ("101|A\n101|x = y\n102|B\n", [(101, "A"), (101, "x = y"), (102, "B")], []),
+        ("101|ni = hao\n102|B\n", [(101, "ni = hao"), (102, "B")], []),
+        ("101|see http://a.es/?ni=1&hao=2\n", [(101, "see http://a.es/?ni=1&hao=2")], []),
+        ("101|E=mc2; F=ma\n", [(101, "E=mc2; F=ma")], []),
+    ],
+)
+def test_parser_tells_meanings_from_translations_by_the_words(reply, lines, rows):
+    for cut in range(len(reply) + 1):
+        parser, got, meant = LineParser(words=WORDS), [], []
+        for delta in (reply[:cut], reply[cut:]):
+            got += parser.feed(delta)
+            meant += parser.take_glosses()
+        assert (got + parser.flush(), meant + parser.take_glosses()) == (lines, rows), cut
+        assert not parser.translated
+
+
+def test_parser_without_words_and_with_only_glosses():
     reply = "1|a = b\n2|c\n1|w=m\n2|v=n\n"
-    parser = LineParser(glosses=True)
-    assert parser.feed(reply) == [(1, "a = b"), (2, "c")]
-    assert parser.take_glosses() == [(1, "w=m"), (2, "v=n")]
     plain = LineParser()
     assert plain.feed("==\n" + reply) == [(1, "a = b"), (2, "c"), (1, "w=m"), (2, "v=n")]
-    only = LineParser(glosses=True, only_glosses=True)
+    only = LineParser(words={1: ["w"]}, only_glosses=True)
     assert only.feed("1|w=m\n") == [] and only.take_glosses() == [(1, "w=m")]
+
+
+async def test_meanings_of_a_left_out_line_are_never_its_translation(make):
+    class NoSeparator(Model):
+        async def stream_text(self, system, user):
+            p = json.loads(user)
+            self.asked.append((system, p))
+            if self.calls > 1:
+                return
+            (first, words), (second, _) = p["words"]
+            yield f"{second}|B\n"
+            row = f"{first}|{';'.join(f'{w}=m' for w in words)}\n"
+            yield row[:7]
+            yield row[7:]
+
+    cache = MemoryCache()
+    llm = NoSeparator()
+    evs = await events(make(llm, cache=cache), asked(*SCREEN))
+    assert [e.translation for e in lines_of(evs).values()] == ["B", ""]
+    assert not [v for _, v in cache._data.values() if "=" in v.get("translation", "")]
 
 
 def test_rows_tolerate_marks_inside_text():
@@ -390,28 +433,45 @@ async def test_joined_flights(make, glosses_first):
     assert idle(a) and a._gloss_sessions == {}
 
 
+NEVER = {"first_line_s": 30, "stall_s": 30, "deadline_s": 30, "gloss_s": 30}
+
+
+async def translated(annotator, request):
+    """A request under way, once it has every line: its task and the events so far."""
+    evs, ready = [], asyncio.Event()
+
+    async def read():
+        async for e in annotator.stream_lines(request):
+            evs.append(e)
+            if len(lines_of(evs)) == len(request.lines):
+                ready.set()
+        return evs
+
+    task = asyncio.create_task(read())
+    await asyncio.wait_for(ready.wait(), 5)
+    return task
+
+
 async def test_two_requests_share_the_meanings(make):
     release = asyncio.Event()
     llm = Model(after=[release])
-    a = make(llm)
-    one = asyncio.create_task(events(a, asked(*SCREEN)))
-    await asyncio.sleep(0.02)
-    two = asyncio.create_task(events(a, asked(*SCREEN)))
-    await asyncio.sleep(0.02)
+    a = make(llm, **NEVER)
+    one = await translated(a, asked(*SCREEN))
+    two = await translated(a, asked(*SCREEN))  # it has joined by the time it sends a line
     one.cancel()
+    await asyncio.gather(one, return_exceptions=True)
     await settle()
     assert llm.cancelled == 0
     release.set()
-    all_glossed(await two)
+    all_glossed(await asyncio.wait_for(two, 5))
     assert llm.calls == 1
 
 
 async def test_leaving_cancels_only_when_nobody_waits_for_the_meanings(make):
     release = asyncio.Event()
     llm = Model(after=[release])
-    a = make(llm)
-    glossed = asyncio.create_task(events(a, asked(*SCREEN)))
-    await asyncio.sleep(0.02)
+    a = make(llm, **NEVER)
+    glossed = await translated(a, asked(*SCREEN))
     plain = await events(a, req(*SCREEN))  # done as soon as it has its translations
     assert len(plain) == 2 and llm.cancelled == 0
     glossed.cancel()

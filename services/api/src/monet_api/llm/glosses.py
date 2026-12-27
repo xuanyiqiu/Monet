@@ -39,6 +39,16 @@ def fit(words: list[str], pairs: list) -> list[str | None]:
     return out
 
 
+def is_meanings(row: str, words: list[str]) -> bool:
+    """Whether a row is the meanings of a line with these words rather than a translation that has a `=`.
+    A pair counts when it names one of the words and its meaning is not one of them too (`x = y` is text):
+    most of the words, or two or more that are at least half of the pairs."""
+    pairs = parse_row(row)
+    own = {_same(w) for w in words}
+    found = sum(m is not None for m in fit(words, [(w, m) for w, m in pairs if _same(m) not in own]))
+    return found > 0 and (2 * found > len(words) or (found >= 2 and 2 * found >= len(pairs)))
+
+
 def worth_keeping(meanings: list[str | None]) -> bool:
     """Enough of a line to be cached: at least half of its words."""
     return 2 * sum(m is not None for m in meanings) >= len(meanings) > 0
