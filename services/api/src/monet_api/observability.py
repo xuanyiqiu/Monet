@@ -86,6 +86,10 @@ METRICS = {
     "monet_llm_calls_total": ("counter", "LLM provider calls by provider, model and outcome."),
     "monet_llm_call_duration_seconds": ("histogram", "LLM provider call latency by provider and model."),
     "monet_llm_hedges_total": ("counter", "Extra LLM attempts started because the current one was slow."),
+    "monet_translation_cache_total": (
+        "counter",
+        "Lines (fast) and texts (full) by where the answer came from: hit, miss (model asked) or shared.",
+    ),
 }
 
 

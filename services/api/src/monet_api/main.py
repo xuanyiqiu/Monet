@@ -108,6 +108,7 @@ def create_app(settings: Settings | None = None, llm: LLMProvider | None = None)
         TieredCache(MemoryCache(), settings.redis_url),
         lines_per_call=settings.lines_per_llm_call,
         lines_concurrency=settings.lines_llm_concurrency,
+        metrics=metrics,
     )
     app.state.rate_limiter = build_rate_limiter(settings)
     repo: DocumentRepo = db.PgDocumentRepo(engine) if engine is not None else MemoryDocumentRepo()
