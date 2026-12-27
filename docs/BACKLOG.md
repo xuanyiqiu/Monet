@@ -71,5 +71,19 @@ Legend: `[ ]` todo · `[~] (branch)` in progress · `[x]` done. Work top-down wi
 - [x] A-20 Mixed-vendor LLM chain: `openai_compat:<model>` entries in the fallback lists, compat settings (https only), breaker per provider/model. Inactive until a second provider key is configured (docs/DEPLOY.md).
 - [ ] A-19 Explain quality/speed: trim the `full` output (glosses only for non-trivial words), measured with the golden set; needs a `PROMPT_VERSION` bump.
 
+### Round 4: speed (user feedback after v0.3.2)
+- [x] F-30 Lens: translate the active lines first (PR #9).
+- [x] F-31 Lens reading cost: after a scroll reuse the lines already read and run OCR only on the new strips; boxes stay on their text after quick scrolls. AC: real-frame fixtures; before/after on the emulator (card time, CPU per scroll, 28 quick swipes).
+- [x] F-32 Lens starts on content, not on interface text.
+- [x] F-34 Line index (memory LRU ~1 MB with pinned on-screen lines, SQLite in the cache folder, 20,000 rows / 10 MB, hashed keys, cleared on sign-out) and one streamed request per screen, with a fallback to `annotateLines` on 404/405.
+- [x] F-35 Token errors inside the network layer surface as `IOException` instead of crashing.
+- [x] A-22 Ask the model once per line: tolerant line keys, shared in-flight calls (PR #11, merged with #13).
+- [x] A-23 `POST /v1/annotate/lines/stream`: whole screen in one request, NDJSON, contract 0.2.0 (PRs #12, #13).
+- [~] (perf/a21-fast-hedge) A-21 Same-model hedge for `annotateLines` (PR #10, draft): two live tests disagreed, so it is not merged.
+- [ ] F-36 Lens OCR: give ML Kit pictures of one constant size. Each strip size makes it rebuild its worker threads. AC: stable `Thread-N` names over 10 scrolls; CPU per scroll before/after.
+- [ ] F-37 Lens: skip a first line that is half covered by a toolbar or popup; OCR reads nonsense there and it gets translated. AC: unit test; emulator check with Chrome's "Translate page?" popup.
+- [ ] A-24 A cached translation is shared between users, so page text written to mislead the model could affect others. Decide: check the answer, or limit who shares it.
+- [ ] A-25 Exception text can still reach the logs through uvicorn before the first stream event, and in `jobs.py`.
+
 ## Later
 - Notebook + spaced repetition, accounts sync, offline pinyin, EPUB/images, scanned-PDF OCR.
