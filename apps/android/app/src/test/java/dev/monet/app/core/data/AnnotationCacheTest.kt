@@ -130,4 +130,22 @@ class AnnotationCacheTest {
             assertTrue(e.isOffline)
         }
     }
+
+    @Test
+    fun `going over the limit drops a tenth at once, counting files already there`() = runBlocking {
+        var tick = 0L
+        val annotation = sample()
+        val before = AnnotationCache(tmp.root, maxEntries = 20, clock = { ++tick * 1_000 })
+        repeat(15) { before.put("t$it", annotation) }
+        val cache = AnnotationCache(tmp.root, maxEntries = 20, clock = { ++tick * 1_000 })
+        repeat(6) { cache.put("u$it", annotation) }
+
+        assertEquals(18, tmp.root.listFiles()!!.size)
+        assertNull(cache.get("t2", Lang.EN, Depth.FULL))
+        assertNotNull(cache.get("t3", Lang.EN, Depth.FULL))
+
+        // Writing an entry again is not a new one.
+        repeat(5) { cache.put("u5", annotation) }
+        assertEquals(18, tmp.root.listFiles()!!.size)
+    }
 }

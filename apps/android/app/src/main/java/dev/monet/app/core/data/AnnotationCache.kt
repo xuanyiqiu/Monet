@@ -27,6 +27,9 @@ class AnnotationCache(
 ) {
     data class Hit(val annotation: Annotation, val ageMs: Long)
 
+    /** Files in [dir], counted once; only going over [maxEntries] lists them again. */
+    private var count: Int? = null
+
     suspend fun get(text: String, target: Lang, depth: Depth): Hit? = withContext(Dispatchers.IO) {
         val file = fileFor(text, target, depth)
         if (!file.isFile) return@withContext null
@@ -47,23 +50,35 @@ class AnnotationCache(
         val file = fileFor(text, annotation.targetLang, annotation.depth)
         val temp = File(dir, file.name + ".tmp")
         temp.writeText(MonetJson.encodeToString(Annotation.serializer(), annotation))
-        if (!temp.renameTo(file)) {
-            file.delete()
-            temp.renameTo(file)
+        synchronized(this@AnnotationCache) {
+            val counted = count ?: entries().size
+            val added = !file.isFile
+            if (!temp.renameTo(file)) {
+                file.delete()
+                temp.renameTo(file)
+            }
+            file.setLastModified(clock())
+            count = if (added) counted + 1 else counted
+            trim()
         }
-        file.setLastModified(clock())
-        trim()
     }
 
     suspend fun clear() = withContext(Dispatchers.IO) {
-        dir.listFiles()?.forEach { it.delete() }
-        Unit
+        synchronized(this@AnnotationCache) {
+            dir.listFiles()?.forEach { it.delete() }
+            count = null
+        }
     }
 
+    private fun entries(): Array<File> = dir.listFiles { f -> f.name.endsWith(".json") } ?: emptyArray()
+
+    /** Drops a tenth at a time, so the writes that follow do not list the files again. */
     private fun trim() {
-        val files = dir.listFiles { f -> f.name.endsWith(".json") } ?: return
-        if (files.size <= maxEntries) return
-        files.sortedBy { it.lastModified() }.take(files.size - maxEntries).forEach { it.delete() }
+        if ((count ?: 0) <= maxEntries) return
+        val files = entries()
+        val keep = maxEntries - maxEntries / 10
+        files.sortedBy { it.lastModified() }.take((files.size - keep).coerceAtLeast(0)).forEach { it.delete() }
+        count = minOf(files.size, keep)
     }
 
     private fun fileFor(text: String, target: Lang, depth: Depth): File = File(dir, cacheKey(text, target, depth) + ".json")
