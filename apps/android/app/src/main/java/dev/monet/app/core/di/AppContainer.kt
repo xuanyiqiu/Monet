@@ -14,7 +14,9 @@ import dev.monet.app.core.network.MonetApi
 import dev.monet.app.core.network.RemoteMonetApi
 import dev.monet.app.core.settings.SettingsRepository
 import java.io.File
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 
 /** Manual DI root, created once in [dev.monet.app.MonetApp]. */
@@ -84,6 +86,8 @@ private class SwitchingMonetApi(
     override suspend fun annotate(request: dev.monet.app.core.network.AnnotateRequest) = target().annotate(request)
     override suspend fun annotateLines(request: dev.monet.app.core.network.AnnotateLinesRequest) =
         target().annotateLines(request)
+    override fun annotateLinesStream(request: dev.monet.app.core.network.AnnotateLinesRequest) =
+        flow { emitAll(target().annotateLinesStream(request)) }
     override suspend fun sendFeedback(request: dev.monet.app.core.network.FeedbackRequest) =
         target().sendFeedback(request)
     override suspend fun listDocuments() = target().listDocuments()

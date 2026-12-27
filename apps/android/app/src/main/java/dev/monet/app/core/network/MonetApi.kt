@@ -1,5 +1,6 @@
 package dev.monet.app.core.network
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 
 /** Shared JSON config: tolerant of additive contract changes, omits null fields on the wire. */
@@ -23,6 +24,13 @@ interface MonetApi {
     suspend fun me(): Me
     suspend fun annotate(request: AnnotateRequest): Annotation
     suspend fun annotateLines(request: AnnotateLinesRequest): AnnotateLinesResponse
+
+    /**
+     * [annotateLines] answered line by line, in any order, as each translation is ready. The flow ends
+     * normally only when the server said it was done; a stream that stops early fails with an
+     * [ApiException]. Cancelling the collector stops the HTTP call.
+     */
+    fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineAnnotation>
     suspend fun sendFeedback(request: FeedbackRequest)
     suspend fun listDocuments(): DocumentList
     suspend fun getDocument(id: String): Document

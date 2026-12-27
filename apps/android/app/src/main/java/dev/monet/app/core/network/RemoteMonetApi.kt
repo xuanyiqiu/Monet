@@ -3,13 +3,23 @@ package dev.monet.app.core.network
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Authenticator
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okhttp3.ResponseBody
 import retrofit2.HttpException
 import retrofit2.Retrofit
@@ -62,30 +72,31 @@ class RemoteMonetApi(
         .build(),
 ) : MonetApi {
 
+    private val root = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+
+    /** Carries the auth behaviour for both the Retrofit calls and the streamed one. */
+    private val http: OkHttpClient = client.newBuilder()
+        .authenticator(Authenticator { _, response ->
+            // priorResponse != null means this request was already retried: do not loop.
+            if (renewToken == null || response.priorResponse != null) {
+                null
+            } else {
+                renewToken.invoke()?.let { fresh ->
+                    response.request.newBuilder().header("Authorization", "Bearer $fresh").build()
+                }
+            }
+        })
+        .addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            val builder = request.newBuilder().header("Authorization", "Bearer ${token()}")
+            if (request.header("Accept") == null) builder.header("Accept", "application/json, application/problem+json")
+            chain.proceed(builder.build())
+        })
+        .build()
+
     private val service: MonetService = Retrofit.Builder()
-        .baseUrl(if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/")
-        .client(
-            client.newBuilder()
-                .authenticator(Authenticator { _, response ->
-                    // priorResponse != null means this request was already retried: do not loop.
-                    if (renewToken == null || response.priorResponse != null) {
-                        null
-                    } else {
-                        renewToken.invoke()?.let { fresh ->
-                            response.request.newBuilder().header("Authorization", "Bearer $fresh").build()
-                        }
-                    }
-                })
-                .addInterceptor(Interceptor { chain ->
-                    chain.proceed(
-                        chain.request().newBuilder()
-                            .header("Authorization", "Bearer ${token()}")
-                            .header("Accept", "application/json, application/problem+json")
-                            .build(),
-                    )
-                })
-                .build(),
-        )
+        .baseUrl(root)
+        .client(http)
         .addConverterFactory(MonetJson.asConverterFactory("application/json".toMediaType()))
         .build()
         .create(MonetService::class.java)
@@ -93,12 +104,60 @@ class RemoteMonetApi(
     private suspend fun <T> call(block: suspend () -> T): T = try {
         block()
     } catch (e: HttpException) {
-        val body = e.response()?.errorBody()?.string()
-        val problem = body?.let { runCatching { MonetJson.decodeFromString(Problem.serializer(), it) }.getOrNull() }
-            ?: Problem(title = e.message(), status = e.code())
-        throw ApiException(problem, e)
+        throw ApiException(problemOf(e.response()?.errorBody()?.string(), e.code(), e.message()), e)
     } catch (e: IOException) {
         throw ApiException(null, e)
+    }
+
+    private fun problemOf(body: String?, code: Int, message: String): Problem =
+        body?.let { runCatching { MonetJson.decodeFromString(Problem.serializer(), it) }.getOrNull() }
+            ?: Problem(title = message, status = code)
+
+    override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineAnnotation> = callbackFlow {
+        val body = MonetJson.encodeToString(AnnotateLinesRequest.serializer(), request)
+        val call = http.newCall(
+            Request.Builder()
+                .url("${root}v1/annotate/lines/stream")
+                .header("Accept", "application/x-ndjson, application/problem+json")
+                // Compression would hold lines back until a block is full.
+                .header("Accept-Encoding", "identity")
+                .post(body.toRequestBody("application/json".toMediaType()))
+                .build(),
+        )
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                close(ApiException(null, e))
+            }
+
+            /** Reads on OkHttp's thread; [Call.cancel] makes a blocked read throw. */
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    response.use {
+                        val answer = it.body!!
+                        if (!it.isSuccessful) throw ApiException(problemOf(answer.string(), it.code, it.message))
+                        val source = answer.source()
+                        while (true) {
+                            val row = source.readUtf8Line() ?: throw IOException("The stream ended early")
+                            if (row.isBlank()) continue
+                            val event = MonetJson.parseToJsonElement(row).jsonObject
+                            when (event["type"]?.jsonPrimitive?.content) {
+                                "done" -> break
+                                "line" -> {
+                                    val line = MonetJson.decodeFromJsonElement(LineStreamEvent.serializer(), event).line
+                                    if (line != null && trySendBlocking(line).isFailure) return
+                                }
+                            }
+                        }
+                    }
+                    close()
+                } catch (e: IOException) {
+                    close(ApiException(null, e))
+                } catch (e: Exception) {
+                    close(e)
+                }
+            }
+        })
+        awaitClose { call.cancel() }
     }
 
     override suspend fun health() = call { service.health() }
