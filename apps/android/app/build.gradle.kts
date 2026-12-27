@@ -153,6 +153,8 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    // Runs the line index's SQL on the JVM, where the framework's SQLite is a stub.
+    testImplementation(libs.sqlite.jdbc)
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)

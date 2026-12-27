@@ -130,4 +130,63 @@ class AnnotationCacheTest {
             assertTrue(e.isOffline)
         }
     }
+
+    /** A file as 0.3.2 wrote it, for a screen line (`fast`) or a full explanation. */
+    private fun oldFile(text: String, depth: Depth, keyText: String = text): java.io.File {
+        val wire = depth.name.lowercase()
+        return java.io.File(tmp.root, "annotations/${cacheKey(keyText, Lang.EN, depth)}.json").apply {
+            parentFile!!.mkdirs()
+            writeText(
+                """{"id":"u0","text":"$text","source_lang":"zh","target_lang":"en","depth":"$wire",""" +
+                    """"translation":"T","tokens":[],"expressions":[],"cached":false}""",
+            )
+        }
+    }
+
+    @Test
+    fun `line entries of 0_3_2 are removed once and full explanations kept`() = runBlocking {
+        val line = oldFile("屏幕上的一行", Depth.FAST, keyText = "AUTO|屏幕上的一行")
+        val full = oldFile("画蛇添足", Depth.FULL)
+        val dir = line.parentFile!!
+        val half = java.io.File(dir, "abc.json.tmp").apply { writeText("屏幕上的") }
+        val done = java.io.File(tmp.root, "annotations.lines-removed")
+        val cache = AnnotationCache(dir)
+
+        cache.removeLineEntries(done)
+
+        assertTrue(!line.exists() && !half.exists())
+        assertNotNull(cache.get("画蛇添足", Lang.EN, Depth.FULL))
+        assertTrue(full.exists() && done.exists())
+
+        // What select mode stores from now on stays, also across a sign-out.
+        cache.clear()
+        val later = oldFile("新的", Depth.FAST)
+        AnnotationCache(dir).removeLineEntries(done)
+        assertTrue(later.exists())
+    }
+
+    @Test
+    fun `a fresh install only marks the removal as done`() = runBlocking {
+        val done = java.io.File(tmp.root, "annotations.lines-removed")
+        AnnotationCache(java.io.File(tmp.root, "annotations")).removeLineEntries(done)
+        assertTrue(done.exists())
+    }
+
+    @Test
+    fun `going over the limit drops a tenth at once, counting files already there`() = runBlocking {
+        var tick = 0L
+        val annotation = sample()
+        val before = AnnotationCache(tmp.root, maxEntries = 20, clock = { ++tick * 1_000 })
+        repeat(15) { before.put("t$it", annotation) }
+        val cache = AnnotationCache(tmp.root, maxEntries = 20, clock = { ++tick * 1_000 })
+        repeat(6) { cache.put("u$it", annotation) }
+
+        assertEquals(18, tmp.root.listFiles()!!.size)
+        assertNull(cache.get("t2", Lang.EN, Depth.FULL))
+        assertNotNull(cache.get("t3", Lang.EN, Depth.FULL))
+
+        // Writing an entry again is not a new one.
+        repeat(5) { cache.put("u5", annotation) }
+        assertEquals(18, tmp.root.listFiles()!!.size)
+    }
 }

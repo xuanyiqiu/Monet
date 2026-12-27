@@ -88,6 +88,9 @@ class SupabaseAuthApi(
             }
         } catch (e: IOException) {
             throw AuthException(AuthException.Kind.NETWORK, "Could not reach the server", e)
+        } catch (e: IllegalArgumentException) {
+            // A success that is not a token (a captive portal's page): the server was not reached.
+            throw AuthException(AuthException.Kind.NETWORK, "Could not reach the server", e)
         }
     }
 

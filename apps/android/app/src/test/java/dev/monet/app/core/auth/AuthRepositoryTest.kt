@@ -1,6 +1,8 @@
 package dev.monet.app.core.auth
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -10,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
@@ -36,7 +40,11 @@ class AuthRepositoryTest {
     private val now = 1_000L
 
     /** Fake HTTP layer: [handler] sees each request and returns (status, body) or throws IOException. */
-    private fun repo(store: SessionStore, handler: (Request) -> Pair<Int, String>): AuthRepository {
+    private fun repo(
+        store: SessionStore,
+        onSignOut: suspend () -> Unit = {},
+        handler: (Request) -> Pair<Int, String>,
+    ): AuthRepository {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val (code, body) = handler(chain.request())
             Response.Builder()
@@ -48,7 +56,7 @@ class AuthRepositoryTest {
                 .build()
         }.build()
         val api = SupabaseAuthApi("https://example.supabase.co", "sb_publishable_test", client) { now }
-        return AuthRepository(api, store) { now }
+        return AuthRepository(api, store, { now }, onSignOut)
     }
 
     private fun store() = SessionStore(PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "auth.preferences_pb") })
@@ -134,6 +142,55 @@ class AuthRepositoryTest {
         val store = store().also { it.save(Session("a", "r", 1)) }
         repo(store) { 500 to "" }.signOut()
         assertNull(store.current())
+    }
+
+    @Test
+    fun `signing out, by the user or by the server, runs the clean-up`() = runBlocking {
+        var cleared = 0
+        val store = store().also { it.save(Session("old", "dead", 0)) }
+        val repo = repo(store, onSignOut = { cleared++ }) { 400 to """{"error_code":"refresh_token_not_found"}""" }
+        assertNull(repo.accessToken(force = true))
+        assertEquals(1, cleared)
+        repo.signOut()
+        assertEquals(2, cleared)
+    }
+
+    @Test
+    fun `a success that is not a token keeps the session and fails as unreachable`() = runBlocking {
+        val store = store().also { it.save(Session("stale", "r1", now - 5)) }
+        val repo = repo(store) { 200 to "<html>Sign in to the Wi-Fi</html>" }
+        try {
+            repo.accessToken()
+            fail("expected AuthException")
+        } catch (e: AuthException) {
+            assertEquals(AuthException.Kind.NETWORK, e.kind)
+        }
+        assertEquals("r1", store.current()?.refreshToken)
+    }
+
+    @Test
+    fun `a caller cancelled right after the session is cleared does not stop the clean-up`() = runBlocking {
+        val caller = Job()
+        val real = PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "auth.preferences_pb") }
+        var cancelOnWrite = false
+        // The screen is destroyed as soon as the session is gone from disk.
+        val watched = object : DataStore<Preferences> by real {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                real.updateData(transform).also { if (cancelOnWrite) caller.cancel() }
+        }
+        val store = SessionStore(watched).also { it.save(Session("a", "r", 1)) }
+        var cleared = false
+        val repo = repo(store, onSignOut = {
+            delay(10)
+            cleared = true
+        }) { 500 to "" }
+        cancelOnWrite = true
+
+        CoroutineScope(Dispatchers.IO + caller).launch { repo.signOut() }.join()
+
+        assertTrue(caller.isCancelled)
+        assertNull(store.current())
+        assertTrue(cleared)
     }
 
     @Test

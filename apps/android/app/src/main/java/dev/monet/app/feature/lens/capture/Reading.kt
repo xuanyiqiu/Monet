@@ -81,7 +81,7 @@ const val PAPER_LIGHT_THEME = 0xFFF7F4EE.toInt()
 /** "All" in the lines-per-step setting: one step covers everything on screen. */
 const val LINES_ALL = 1_000
 
-/** Text reduced to what survives OCR jitter between two captures of the same line (also the translation cache key). */
+/** Text reduced to what survives OCR jitter between two captures of the same line. */
 fun matchKey(text: String): String = text.filter { it.isLetterOrDigit() }.lowercase()
 
 /** Remembers what the user has already read, so a re-read after a scroll can skip it. */
@@ -113,9 +113,12 @@ class ReadHistory(private val capacity: Int = 400) {
     }
 }
 
-/** Where the band starts after a re-read: the first unit not read yet (the end when all were read). */
-fun reanchorIndex(units: List<ReadingUnit>, history: ReadHistory): Int {
-    val index = units.indexOfFirst { it !in history }
+/**
+ * Where the band starts: the first unit not read yet (the end when all were read), passing over the ids in [skip]
+ * (see [interfaceUnitIds]). Skipped units stay in the session, so Previous still reaches them.
+ */
+fun reanchorIndex(units: List<ReadingUnit>, history: ReadHistory, skip: Set<String> = emptySet()): Int {
+    val index = units.indexOfFirst { it.id !in skip && it !in history }
     return if (index < 0) units.size else index
 }
 

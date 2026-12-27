@@ -1,12 +1,18 @@
 package dev.monet.app.core.network
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
  * Offline stand-in for the API with realistic data (成语, a meme, a Spanish idiom).
  * Token texts always concatenate back to the input, as the contract requires.
  */
-class FakeMonetApi(private val latencyMs: Long = 250) : MonetApi {
+class FakeMonetApi(
+    private val latencyMs: Long = 250,
+    /** Time between the lines of a streamed answer. */
+    private val lineDelayMs: Long = latencyMs / 4,
+) : MonetApi {
 
     override suspend fun health() = Health(status = "ok", version = "fake", llmProvider = "fake")
 
@@ -24,14 +30,20 @@ class FakeMonetApi(private val latencyMs: Long = 250) : MonetApi {
 
     override suspend fun annotateLines(request: AnnotateLinesRequest): AnnotateLinesResponse {
         delay(latencyMs)
-        return AnnotateLinesResponse(
-            targetLang = request.targetLang,
-            lines = request.lines.map { line ->
-                val a = Samples.find(line.text)
-                    ?: generic(AnnotateRequest(text = line.text, targetLang = request.targetLang))
-                LineAnnotation(line.id, a.text, a.sourceLang, a.translation, a.tokens, a.expressions)
-            },
-        )
+        return AnnotateLinesResponse(request.targetLang, request.lines.map { lineOf(it, request.targetLang) })
+    }
+
+    override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineAnnotation> = flow {
+        delay(latencyMs)
+        request.lines.forEach {
+            delay(lineDelayMs)
+            emit(lineOf(it, request.targetLang))
+        }
+    }
+
+    private fun lineOf(line: LineInput, target: Lang): LineAnnotation {
+        val a = Samples.find(line.text) ?: generic(AnnotateRequest(text = line.text, targetLang = target))
+        return LineAnnotation(line.id, a.text, a.sourceLang, a.translation, a.tokens, a.expressions)
     }
 
     override suspend fun sendFeedback(request: FeedbackRequest) = Unit

@@ -165,6 +165,10 @@ data class AnnotateLinesResponse(
     val lines: List<LineAnnotation>,
 )
 
+/** One line of the `annotate/lines/stream` answer. [type] is `line` or `done`. */
+@Serializable
+data class LineStreamEvent(val type: String, val line: LineAnnotation? = null)
+
 @Serializable
 data class Document(
     val id: String,

@@ -61,4 +61,29 @@ class ChromeTest {
         )
         assertEquals(listOf("今天的新闻", "Body text goes here for reading."), kept.map { it.text })
     }
+
+    // Fails on the old code: no localhost pattern, and the glued "+" broke the whole-line match. The line also
+    // ends below the band when the reported status bar is shorter than the real one.
+    @Test
+    fun `address bar with a toolbar icon read into it is dropped`() {
+        assertTrue(isChromeLine(line("localhost:8765/page2.html +", 195, 235), band))
+    }
+
+    // Fails on the old code.
+    @Test
+    fun `addresses with icon noise around them are recognised`() {
+        listOf(
+            "localhost:8765/page2.html", "ⓘ example.com/path", "🔒 example.com", "i example.com", "example.com 5 ⋮", "example.com+",
+            "example.com/a +", "⌂ ⓘ 10.0.2.2:8766/zh.html + 12 ⋮", "Not secure example.com", "不安全 example.com", "合 localhost:8765/a +",
+        ).forEach { assertTrue(it, looksLikeUrl(it)) }
+    }
+
+    // Guard: the old code keeps these too.
+    @Test
+    fun `text that only mentions an address is kept`() {
+        listOf(
+            "Read more at https://example.com/a today.", "Go to example.com", "see example.com +", "用 Node.js", "打开 example.com",
+            "localhost", "I am 5", "+ 5 ⋮",
+        ).forEach { assertFalse(it, looksLikeUrl(it)) }
+    }
 }

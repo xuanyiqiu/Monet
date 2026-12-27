@@ -9,8 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
-import dev.monet.app.core.network.Lang
-import dev.monet.app.core.network.SourceLang
+import dev.monet.app.BuildConfig
+import dev.monet.app.core.settings.Settings
 import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.feature.lens.capture.CaptureHold
 import dev.monet.app.feature.lens.capture.CaptureSize
@@ -21,6 +21,15 @@ import dev.monet.app.feature.lens.capture.ReadHistory
 import dev.monet.app.feature.lens.capture.ReadingSession
 import dev.monet.app.feature.lens.capture.RereadTracker
 import dev.monet.app.feature.lens.capture.ReadingUnit
+import dev.monet.app.feature.lens.capture.ReusePlan
+import dev.monet.app.feature.lens.capture.ScreenLine
+import dev.monet.app.feature.lens.capture.ScreenReader
+import dev.monet.app.feature.lens.capture.TextBlock
+import dev.monet.app.feature.lens.capture.appendUnits
+import dev.monet.app.feature.lens.capture.closedBlocks
+import dev.monet.app.feature.lens.capture.contentStrip
+import dev.monet.app.feature.lens.capture.profileOf
+import dev.monet.app.feature.lens.capture.toCapture
 import dev.monet.app.feature.lens.capture.ScreenCapturer
 import dev.monet.app.feature.lens.capture.ScreenTextRecognizer
 import dev.monet.app.feature.lens.capture.SelRect
@@ -28,8 +37,10 @@ import dev.monet.app.feature.lens.capture.buildReadingUnits
 import dev.monet.app.feature.lens.capture.cardAlpha
 import dev.monet.app.feature.lens.capture.cardAtTop
 import dev.monet.app.feature.lens.capture.excludeRegions
+import dev.monet.app.feature.lens.capture.firstStripStart
 import dev.monet.app.feature.lens.capture.dropChrome
 import dev.monet.app.feature.lens.capture.groupIntoBlocks
+import dev.monet.app.feature.lens.capture.interfaceUnitIds
 import dev.monet.app.feature.lens.capture.isReadable
 import dev.monet.app.feature.lens.capture.reanchorIndex
 import dev.monet.app.ui.theme.Spacing
@@ -57,6 +68,8 @@ internal class ReadingController(
     private val capturer: () -> ScreenCapturer?,
     /** Screen areas covered by the Lens's own controls; text under them is not page content. */
     private val ownRegions: () -> List<SelRect>,
+    /** The same, but already right just after a control moved; for following the page. */
+    private val ownZones: () -> List<SelRect>,
     /** Gets the Lens's controls out of the way of a capture; true when that changed the screen. */
     private val prepareCapture: () -> Boolean,
     /** Re-stacks the bubble above windows added after it, so it stays reachable. */
@@ -68,14 +81,18 @@ internal class ReadingController(
     private val reread = RereadTracker()
     private var hold: CaptureHold? = null
     private val history = ReadHistory()
-    private val store = TranslationStore(host::now)
+    private val reader = ScreenReader()
+    /** The session holds only the top of the screen so far; the rest is still being recognized. */
+    private var partial = false
     private val translator = LineTranslator(
         scope = host.scope,
-        store = store,
-        annotateLines = { host.container.api.annotateLines(it) },
+        index = host.container.lineIndex,
+        api = host.container.api,
+        support = host.container.streamSupport,
+        clock = host::now,
         activeUnits = { ui?.session?.active.orEmpty() },
         onChanged = ::publish,
-        onError = { Log.e(TAG, "Translating the screen failed", it) },
+        onError = { Log.e(TAG, "Translating the screen failed: $it") },
     )
     private var bandView: View? = null
     private var cardView: View? = null
@@ -86,11 +103,12 @@ internal class ReadingController(
     private var ui by mutableStateOf<ReadingUiState?>(null)
     private var textScale = 1f
     private var requestedAlpha = DEFAULT_CARD_ALPHA
-    private var lang: Pair<Lang, SourceLang>? = null
+    private var lang: LineLang? = null
     private var hidden = false
     private var following = true
     private var readJob: Job? = null
     private var tickJob: Job? = null
+    private var recheckJob: Job? = null
 
     val isReading: Boolean get() = ui != null
 
@@ -98,12 +116,16 @@ internal class ReadingController(
     var paused: Boolean = false
         set(value) {
             field = value
-            if (!value) gate.ownChange(host.now())
+            if (!value) {
+                gate.resume(host.now())
+                recheckLater()
+            }
         }
 
     /** Starts a fresh pass over what is on screen now. */
     fun start() {
         history.clear()
+        reader.forget()
         following = true
         read(fresh = true)
     }
@@ -113,10 +135,13 @@ internal class ReadingController(
         translator.cancelAll()
         tickJob?.cancel()
         tickJob = null
+        recheckJob?.cancel()
         capturer()?.onFrame = null
         hold?.release()
         hold = null
         reread.clear()
+        reader.forget()
+        partial = false
         removeWindows()
         ui = null
         hidden = false
@@ -156,7 +181,7 @@ internal class ReadingController(
     private fun readableAlpha() = cardAlpha(requestedAlpha, INK_LIGHT_THEME)
 
     /** The Lens moved or resized one of its own controls; that is not the page changing. */
-    fun notifyOwnChange() = gate.ownChange(host.now())
+    fun notifyOwnChange() = syncGate()
 
     /** Where the card is on screen, so OCR skips its text. */
     fun cardRegion(): List<SelRect> {
@@ -171,6 +196,7 @@ internal class ReadingController(
     fun onDisplayChanged() {
         if (!isReading) return
         readJob?.cancel()
+        reader.forget()
         setHidden(true)
         removeWindows()
         host.scope.launch {
@@ -180,6 +206,30 @@ internal class ReadingController(
     }
 
     private class Analysis(val units: List<ReadingUnit>)
+
+    /** Numbers for the one log line per read; no text in it. */
+    private class ReadStats {
+        val startedAt = System.nanoTime()
+        var mode = "none"
+        var dy: Int? = null
+        var reused = 0
+        var rows = 0
+        var ocrNanos = 0L
+        var profileMs = 0L
+        var planMs = 0L
+        var why: String? = null
+        var shownMs: Long? = null
+
+        fun elapsedMs() = (System.nanoTime() - startedAt) / 1_000_000
+
+        fun shown() {
+            if (shownMs == null) shownMs = elapsedMs()
+        }
+
+        override fun toString() =
+            "read mode=$mode why=${why ?: "-"} dy=${dy ?: "-"} reused=$reused rows=$rows profile=${profileMs}ms plan=${planMs}ms " +
+                "ocr=${ocrNanos / 1_000_000}ms card=${shownMs?.let { "${it}ms" } ?: "-"}"
+    }
 
     private fun read(fresh: Boolean) {
         val cap = capturer()
@@ -191,6 +241,7 @@ internal class ReadingController(
         if (hold == null) hold = cap.acquire()
         readJob?.cancel()
         readJob = host.scope.launch {
+            val stats = ReadStats()
             val controlsMoved = prepareCapture()
             val overlaysWereVisible = isReading && !hidden
             setHidden(true)
@@ -201,8 +252,30 @@ internal class ReadingController(
             val contentTop = host.statusBarPx()
             val navBar = host.navigationBarPx()
             val topBand = contentTop + host.px(TOOLBAR_HEIGHT_DP.dp)
+            // What the user had read on the previous page, recorded once, before the first new units show.
+            var marked = false
+            fun markPrevious() {
+                val previous = ui
+                if (fresh || marked || previous == null) return
+                marked = true
+                // The end of a half-read screen is not the bottom of the page.
+                if (partial) history.mark(previous.session.read) else history.markFrom(previous.session)
+            }
+            var shownEarly = false
             try {
-                val analysis = withContext(Dispatchers.Default) { analyse(cap, regions, contentTop, navBar, topBand) }
+                val analysis = withContext(Dispatchers.Default) {
+                    analyse(cap, regions, contentTop, navBar, topBand, stats) { units, knownTexts, probe ->
+                        withContext(Dispatchers.Main.immediate) {
+                            markPrevious()
+                            val would = !shownEarly && show(units, fresh, complete = false, knownTexts = knownTexts, probe = probe)
+                            if (would && !probe) {
+                                shownEarly = true
+                                stats.shown()
+                            }
+                            would
+                        }
+                    }
+                }
                 if (analysis == null) {
                     // A device that gives no frame after re-attaching: stop detaching for good.
                     if (DETACH_WHEN_IDLE) cap.keepAttached()
@@ -213,30 +286,18 @@ internal class ReadingController(
                     return@launch
                 }
                 val units = analysis.units
+                if (shownEarly) {
+                    append(units)
+                    return@launch
+                }
                 if (fresh && units.isEmpty()) {
                     host.toast(R.string.lens_toast_no_text)
                     if (isReading) stop() else releaseCaptureIfIdle()
                     return@launch
                 }
-                val previous = ui
-                if (!fresh && previous != null) history.markFrom(previous.session)
-                val settings = host.container.settingsRepository.settings.first()
-                lang = settings.targetLang to settings.sourceLang
-                requestedAlpha = (readScrimAlpha(settings.overlayOpacity) + 0.05f).coerceAtMost(0.95f)
-                val index = if (fresh) 0 else reanchorIndex(units, history)
-                ui = ReadingUiState(
-                    session = ReadingSession(units, settings.linesPerStep, index),
-                    translations = emptyMap(),
-                    cardAlpha = readableAlpha(),
-                    textScale = textScale,
-                )
-                translator.onPageChanged(units)
-                reread.done()
-                ensureBand()
-                ensureCard()
-                setHidden(false)
-                publish()
-                requestTranslations()
+                markPrevious()
+                show(units, fresh, complete = true)
+                stats.shown()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -245,27 +306,136 @@ internal class ReadingController(
                 reread.done()
                 setHidden(false)
                 releaseCaptureIfIdle()
+            } finally {
+                if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, stats.toString())
             }
         }
     }
 
-    /** Grab, recognize and group, all off the main thread. Null when no frame arrived in time. */
-    private suspend fun analyse(cap: ScreenCapturer, regions: List<SelRect>, contentTop: Int, navBar: Int, topBand: Int): Analysis? {
+    /**
+     * Puts a freshly read page on screen. With [complete] false these are only the units at the top,
+     * shown only when the band can safely start on them (see [firstStripStart], which also takes
+     * [knownTexts]). Returns whether they were shown, or with [probe] whether they would be.
+     */
+    private suspend fun show(
+        units: List<ReadingUnit>,
+        fresh: Boolean,
+        complete: Boolean,
+        knownTexts: List<String> = emptyList(),
+        probe: Boolean = false,
+    ): Boolean {
+        val settings = host.container.settingsRepository.settings.first()
+        val target = settings.targetLang
+        val source = settings.sourceLang
+        // A fresh pass has an empty history, so it starts on the first unit that is not interface text.
+        val index = if (complete) {
+            reanchorIndex(units, history, interfaceUnitIds(units, target, source))
+        } else {
+            firstStripStart(units, knownTexts, history, settings.linesPerStep, target, source) ?: return false
+        }
+        if (probe) return true
+        val shownIn = lineLang(settings)
+        // Lines already known are on the card from the start.
+        translator.prepare(units, shownIn)
+        lang = shownIn
+        requestedAlpha = (readScrimAlpha(settings.overlayOpacity) + 0.05f).coerceAtMost(0.95f)
+        partial = !complete
+        ui = ReadingUiState(
+            session = ReadingSession(units, settings.linesPerStep, index),
+            translations = emptyMap(),
+            cardAlpha = readableAlpha(),
+            textScale = textScale,
+        )
+        reread.done()
+        ensureBand()
+        ensureCard()
+        setHidden(false)
+        publish()
+        requestTranslations()
+        return true
+    }
+
+    /** The rest of the screen arrived: it goes after what is shown, without moving the user. */
+    private fun append(units: List<ReadingUnit>) {
+        val state = ui ?: return
+        partial = false
+        ui = state.copy(session = state.session.copy(units = appendUnits(state.session.units, units)))
+        publish()
+        requestTranslations()
+    }
+
+    /**
+     * Grab, recognize and group, all off the main thread. Null when no frame arrived in time.
+     * [onTopUnits] gets the units at the top of the screen that are already certain before the rest
+     * is recognized, from the same frame, so our own windows are never in it.
+     */
+    private suspend fun analyse(
+        cap: ScreenCapturer,
+        regions: List<SelRect>,
+        contentTop: Int,
+        navBar: Int,
+        topBand: Int,
+        stats: ReadStats,
+        onTopUnits: suspend (units: List<ReadingUnit>, knownTexts: List<String>, probe: Boolean) -> Boolean,
+    ): Analysis? {
         val frame = awaitFrame(cap) ?: return null
         try {
             val screen = cap.size
             val mapping = CaptureSize(frame.width, frame.height, screen.screenWidth, screen.screenHeight)
-            val lines = dropChrome(excludeRegions(mapping.toScreen(recognizer.recognize(frame)), regions), topBand)
-            if (Log.isLoggable(TAG, Log.DEBUG)) lines.forEach { Log.d(TAG, "line [${it.left},${it.top} ${it.right},${it.bottom}] ${it.text}") }
             val contentBottom = screen.screenHeight - navBar
-            // System bars are not page content, and neither are address bars or bare counters.
-            val units = buildReadingUnits(
-                groupIntoBlocks(lines, pageWidth = screen.screenWidth)
-                    .filter { it.top >= contentTop && it.bottom <= contentBottom && isReadable(it.text) },
+
+            fun blocksOf(captured: List<ScreenLine>) = groupIntoBlocks(
+                dropChrome(excludeRegions(mapping.toScreen(captured), regions), topBand),
+                pageWidth = screen.screenWidth,
             )
-            return Analysis(units)
+
+            // System bars are not page content, and neither are address bars or bare counters.
+            fun unitsOf(blocks: List<TextBlock>) = buildReadingUnits(
+                blocks.filter { it.top >= contentTop && it.bottom <= contentBottom && isReadable(it.text) },
+            )
+
+            val profileStarted = System.nanoTime()
+            val profile = profileOf(frame)
+            stats.profileMs = (System.nanoTime() - profileStarted) / 1_000_000
+            gate.expect(FrameGate.signatureOf(profile))
+            val result = reader.read(
+                profile = profile,
+                area = contentStrip(mapping, contentTop, contentBottom),
+                mask = toCapture(mapping, regions),
+                recognize = { strips ->
+                    val from = System.nanoTime()
+                    recognizer.recognizeRows(frame, strips).also { stats.ocrNanos += System.nanoTime() - from }
+                },
+                early = { lines, known, probe ->
+                    val blocks = blocksOf(lines)
+                    val units = unitsOf(closedBlocks(blocks, (known * mapping.scaleY).toInt()))
+                    // Held-back blocks are not shown yet, but they count towards what script the page is in.
+                    units.isNotEmpty() && onTopUnits(units, blocks.map { it.text }, probe)
+                },
+                onPlan = { plan, millis ->
+                    stats.planMs = millis
+                    when (plan) {
+                        is ReusePlan.Full -> {
+                            stats.mode = "full"
+                            stats.why = plan.reason
+                        }
+                        is ReusePlan.Partial -> {
+                            stats.mode = "reuse"
+                            stats.dy = plan.dy
+                            stats.reused = plan.reused.size
+                            stats.rows = plan.strips.sumOf { it.height }
+                        }
+                    }
+                },
+            )
+            stats.rows = result.rows
+            // The screen's text: never in a build people use.
+            if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
+                mapping.toScreen(result.lines).forEach { Log.d(TAG, "line [${it.left},${it.top} ${it.right},${it.bottom}] ${it.text}") }
+            }
+            return Analysis(unitsOf(blocksOf(result.lines)))
         } finally {
-            // recognize() has returned, so ML Kit is done with the bitmap.
+            // Every recognize() has returned, so ML Kit is done with the bitmap.
             frame.recycle()
         }
     }
@@ -332,6 +502,7 @@ internal class ReadingController(
         val visibility = if (value) View.GONE else View.VISIBLE
         bandView?.visibility = visibility
         cardView?.visibility = visibility
+        syncGate()
     }
 
     private fun removeWindows() {
@@ -342,6 +513,54 @@ internal class ReadingController(
         cardParams = null
         cardHeightPx = 0
         cardIsAtTop = false
+        syncGate()
+    }
+
+    /**
+     * Tells the gate what of the screen is ours just now, so that it can keep watching the rest. The
+     * card counts with the whole area it may grow into: its text changing then never matters.
+     */
+    private fun syncGate() {
+        val (width, height) = host.displaySize()
+        val covered = ownZones().toMutableList()
+        val highlighted = mutableListOf<SelRect>()
+        if (cardView != null && !hidden) {
+            val reach = (height * CARD_MAX_HEIGHT_FRACTION).toInt() + 2 * host.px(Margin)
+            covered += if (cardIsAtTop) {
+                SelRect(0, 0, width, host.statusBarPx() + reach)
+            } else {
+                SelRect(0, height - host.navigationBarPx() - reach, width, height)
+            }
+        }
+        if (bandView != null && !hidden) {
+            val inflate = host.px(HIGHLIGHT_INFLATE)
+            val line = host.px(HIGHLIGHT_EDGE)
+            ui?.session?.active.orEmpty().forEach { unit ->
+                val b = unit.bounds
+                val box = SelRect(b.left - inflate, b.top - inflate, b.right + inflate, b.bottom + inflate)
+                highlighted += box
+                // The box's outline is nearly opaque.
+                covered += SelRect(box.left - line, box.top - line, box.right + line, box.top + line)
+                covered += SelRect(box.left - line, box.bottom - line, box.right + line, box.bottom + line)
+                covered += SelRect(box.left - line, box.top, box.left + line, box.bottom)
+                covered += SelRect(box.right - line, box.top, box.right + line, box.bottom)
+            }
+        }
+        val changed = gate.ownWindows(
+            host.now(),
+            FrameGate.cellsIn(covered, width, height),
+            FrameGate.cellsIn(highlighted, width, height),
+        )
+        if (changed && isReading) recheckLater()
+    }
+
+    /** One look at the newest frame once our windows are certainly where they are going. */
+    private fun recheckLater() {
+        recheckJob?.cancel()
+        recheckJob = host.scope.launch {
+            delay(RECHECK_MS)
+            if (gate.recheck(host.now()) == FrameGate.Event.MOVING) onMoving()
+        }
     }
 
     /**
@@ -354,7 +573,7 @@ internal class ReadingController(
         LensState.update { it.copy(reading = progress) }
         val pair = lang
         val translations = state.session.active.associate { unit ->
-            unit.id to ((pair?.let { store.get(unit.text, it.first, it.second) }) ?: ChipText.Loading)
+            unit.id to (pair?.let { translator.chip(unit.text, it) } ?: ChipText.Loading)
         }
         var changed = false
         if (translations != state.translations) {
@@ -363,8 +582,7 @@ internal class ReadingController(
         }
         if (placeCard()) changed = true
         // The highlight and the card are in the next frames; that is not the page changing.
-        // While a reread is pending the page is still being followed: do not disturb the gate.
-        if (changed && !reread.pending) gate.ownChange(host.now())
+        if (changed) syncGate()
     }
 
     private fun ensureBand() {
@@ -399,7 +617,7 @@ internal class ReadingController(
                         if (h != cardHeightPx) {
                             cardHeightPx = h
                             // Not inside the layout pass that reported it.
-                            view.post { if (cardView === view && placeCard() && !reread.pending) gate.ownChange(host.now()) }
+                            view.post { if (cardView === view && placeCard()) syncGate() }
                         }
                     },
                 )
@@ -452,27 +670,33 @@ internal class ReadingController(
     private fun retry() {
         val state = ui ?: return
         val pair = lang ?: return
-        translator.forgetFailed(state.session.active, pair.first, pair.second)
+        translator.forgetFailed(state.session.active, pair)
         publish()
         requestTranslations()
     }
 
-    /** Asks for the lines on screen and the next step's; see [LineTranslator]. */
+    private fun lineLang(settings: Settings) = LineLang(
+        settings.targetLang,
+        settings.sourceLang,
+        if (settings.useFakeApi) LineLang.FAKE_SERVER else settings.apiBaseUrl,
+    )
+
+    /** Asks for the lines on screen that are not known yet; see [LineTranslator]. */
     private fun requestTranslations() {
         if (ui == null) return
         host.scope.launch {
-            val settings = host.container.settingsRepository.settings.first()
-            val target = settings.targetLang
-            val source = settings.sourceLang
-            lang = target to source
+            val pair = lineLang(host.container.settingsRepository.settings.first())
+            lang = pair
             val session = ui?.session ?: return@launch
-            translator.request(session, target, source)
+            translator.request(session, pair, host.displaySize().second - host.navigationBarPx())
         }
     }
 
     private companion object {
         const val TAG = "MonetLens"
         const val TICK_MS = 100L
+        const val RECHECK_MS = 500L
+        val HIGHLIGHT_EDGE = 2.dp
         const val CLEAR_FRAME_MS = 200L
         // After re-attaching an idle display the first frame can take a moment.
         const val FRAME_ATTEMPTS = 14
