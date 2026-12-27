@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Monet API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Culturally-aware annotation (translation + phonetics + expression explanations) for zh/es/en,
     and document processing. Source of truth for frontend and backend; see docs/ARCHITECTURE.md ADR-007.
@@ -82,6 +82,37 @@ paths:
         "422": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Problem" }
         "502": { $ref: "#/components/responses/Problem" }
+
+  /v1/annotate/lines/stream:
+    post:
+      operationId: annotateLinesStream
+      summary: Whole screen at once, answered line by line as each translation is ready (Lens)
+      description: |
+        Same input as `annotateLines`. Send every line that needs a translation in one request, the
+        most needed first: lines are translated in the order they are sent. Match answers by `id`.
+
+        The answer is newline-delimited JSON: one `LineStreamEvent` per line of text. Every input line
+        gets exactly one `line` event, already known lines first, so events may come in any order.
+        An empty `translation` means it is unavailable right now, as in `annotateLines`. The last
+        event is `done`; if the stream ends without it, treat the lines still missing as failed.
+
+        `expressions` come from the dictionaries only and are not confirmed in context; use
+        `annotate` for the full explanation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AnnotateLinesRequest" }
+      responses:
+        "200":
+          description: Events, one JSON object per line
+          content:
+            application/x-ndjson:
+              schema: { $ref: "#/components/schemas/LineStreamEvent" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
 
   /v1/documents:
     get:
@@ -386,6 +417,15 @@ components:
         lines:
           type: array
           items: { $ref: "#/components/schemas/LineAnnotation" }
+
+    LineStreamEvent:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [line, done] }
+        line:
+          description: Set when `type` is `line`.
+          $ref: "#/components/schemas/LineAnnotation"
 
     DocumentStatus:
       type: string

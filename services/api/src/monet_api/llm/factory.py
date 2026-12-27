@@ -37,7 +37,11 @@ def build_provider(s: Settings, metrics: Metrics | None = None) -> LLMProvider:
     if s.llm_provider == "gemini":
         if not s.llm_api_key:
             raise ValueError("MONET_LLM_API_KEY is required for the gemini provider")
-        caps = {"fast": s.llm_max_output_tokens_fast, "full": s.llm_max_output_tokens_full}
+        caps = {
+            "fast": s.llm_max_output_tokens_fast,
+            "full": s.llm_max_output_tokens_full,
+            "stream": s.llm_max_output_tokens_stream,
+        }
         skipped: set[str] = set()
 
         def entry(raw: str) -> str | None:

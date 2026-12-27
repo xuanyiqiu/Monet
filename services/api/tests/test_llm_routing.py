@@ -282,7 +282,7 @@ async def test_lines_screen_context_is_sent_once_and_capped(nlp):
             return await super().complete_json(system, user)
 
     a = Annotator(lex, tok, Spy(0), MemoryCache(), lines_per_call=10)
-    lines = [{"id": str(i), "text": "很长的一行文字" * 20} for i in range(25)]
+    lines = [{"id": str(i), "text": "很长的一行文字" * 20 + str(i)} for i in range(25)]
     await a.annotate_lines(AnnotateLinesRequest(lines=lines, target_lang=Lang.en))
     assert all(len(c["screen"]) <= 1200 for c in seen)
     seen.clear()
