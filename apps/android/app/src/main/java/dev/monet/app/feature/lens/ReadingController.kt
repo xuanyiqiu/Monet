@@ -68,6 +68,8 @@ internal class ReadingController(
     private val capturer: () -> ScreenCapturer?,
     /** Screen areas covered by the Lens's own controls; text under them is not page content. */
     private val ownRegions: () -> List<SelRect>,
+    /** The same, but already right just after a control moved; for following the page. */
+    private val ownZones: () -> List<SelRect>,
     /** Gets the Lens's controls out of the way of a capture; true when that changed the screen. */
     private val prepareCapture: () -> Boolean,
     /** Re-stacks the bubble above windows added after it, so it stays reachable. */
@@ -105,6 +107,7 @@ internal class ReadingController(
     private var following = true
     private var readJob: Job? = null
     private var tickJob: Job? = null
+    private var recheckJob: Job? = null
 
     val isReading: Boolean get() = ui != null
 
@@ -112,7 +115,10 @@ internal class ReadingController(
     var paused: Boolean = false
         set(value) {
             field = value
-            if (!value) gate.ownChange(host.now())
+            if (!value) {
+                gate.resume(host.now())
+                recheckLater()
+            }
         }
 
     /** Starts a fresh pass over what is on screen now. */
@@ -128,6 +134,7 @@ internal class ReadingController(
         translator.cancelAll()
         tickJob?.cancel()
         tickJob = null
+        recheckJob?.cancel()
         capturer()?.onFrame = null
         hold?.release()
         hold = null
@@ -173,7 +180,7 @@ internal class ReadingController(
     private fun readableAlpha() = cardAlpha(requestedAlpha, INK_LIGHT_THEME)
 
     /** The Lens moved or resized one of its own controls; that is not the page changing. */
-    fun notifyOwnChange() = gate.ownChange(host.now())
+    fun notifyOwnChange() = syncGate()
 
     /** Where the card is on screen, so OCR skips its text. */
     fun cardRegion(): List<SelRect> {
@@ -387,6 +394,7 @@ internal class ReadingController(
             val profileStarted = System.nanoTime()
             val profile = profileOf(frame)
             stats.profileMs = (System.nanoTime() - profileStarted) / 1_000_000
+            gate.expect(FrameGate.signatureOf(profile))
             val result = reader.read(
                 profile = profile,
                 area = contentStrip(mapping, contentTop, contentBottom),
@@ -490,6 +498,7 @@ internal class ReadingController(
         val visibility = if (value) View.GONE else View.VISIBLE
         bandView?.visibility = visibility
         cardView?.visibility = visibility
+        syncGate()
     }
 
     private fun removeWindows() {
@@ -500,6 +509,54 @@ internal class ReadingController(
         cardParams = null
         cardHeightPx = 0
         cardIsAtTop = false
+        syncGate()
+    }
+
+    /**
+     * Tells the gate what of the screen is ours just now, so that it can keep watching the rest. The
+     * card counts with the whole area it may grow into: its text changing then never matters.
+     */
+    private fun syncGate() {
+        val (width, height) = host.displaySize()
+        val covered = ownZones().toMutableList()
+        val highlighted = mutableListOf<SelRect>()
+        if (cardView != null && !hidden) {
+            val reach = (height * CARD_MAX_HEIGHT_FRACTION).toInt() + 2 * host.px(Margin)
+            covered += if (cardIsAtTop) {
+                SelRect(0, 0, width, host.statusBarPx() + reach)
+            } else {
+                SelRect(0, height - host.navigationBarPx() - reach, width, height)
+            }
+        }
+        if (bandView != null && !hidden) {
+            val inflate = host.px(HIGHLIGHT_INFLATE)
+            val line = host.px(HIGHLIGHT_EDGE)
+            ui?.session?.active.orEmpty().forEach { unit ->
+                val b = unit.bounds
+                val box = SelRect(b.left - inflate, b.top - inflate, b.right + inflate, b.bottom + inflate)
+                highlighted += box
+                // The box's outline is nearly opaque.
+                covered += SelRect(box.left - line, box.top - line, box.right + line, box.top + line)
+                covered += SelRect(box.left - line, box.bottom - line, box.right + line, box.bottom + line)
+                covered += SelRect(box.left - line, box.top, box.left + line, box.bottom)
+                covered += SelRect(box.right - line, box.top, box.right + line, box.bottom)
+            }
+        }
+        val changed = gate.ownWindows(
+            host.now(),
+            FrameGate.cellsIn(covered, width, height),
+            FrameGate.cellsIn(highlighted, width, height),
+        )
+        if (changed && isReading) recheckLater()
+    }
+
+    /** One look at the newest frame once our windows are certainly where they are going. */
+    private fun recheckLater() {
+        recheckJob?.cancel()
+        recheckJob = host.scope.launch {
+            delay(RECHECK_MS)
+            if (gate.recheck(host.now()) == FrameGate.Event.MOVING) onMoving()
+        }
     }
 
     /**
@@ -521,8 +578,7 @@ internal class ReadingController(
         }
         if (placeCard()) changed = true
         // The highlight and the card are in the next frames; that is not the page changing.
-        // While a reread is pending the page is still being followed: do not disturb the gate.
-        if (changed && !reread.pending) gate.ownChange(host.now())
+        if (changed) syncGate()
     }
 
     private fun ensureBand() {
@@ -557,7 +613,7 @@ internal class ReadingController(
                         if (h != cardHeightPx) {
                             cardHeightPx = h
                             // Not inside the layout pass that reported it.
-                            view.post { if (cardView === view && placeCard() && !reread.pending) gate.ownChange(host.now()) }
+                            view.post { if (cardView === view && placeCard()) syncGate() }
                         }
                     },
                 )
@@ -631,6 +687,8 @@ internal class ReadingController(
     private companion object {
         const val TAG = "MonetLens"
         const val TICK_MS = 100L
+        const val RECHECK_MS = 500L
+        val HIGHLIGHT_EDGE = 2.dp
         const val CLEAR_FRAME_MS = 200L
         // After re-attaching an idle display the first frame can take a moment.
         const val FRAME_ATTEMPTS = 14

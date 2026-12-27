@@ -35,7 +35,7 @@ data class ReadingUiState(
 )
 
 /** The original text stays readable under the highlight: a few pixels of room around the OCR box. */
-private val HIGHLIGHT_INFLATE = 4.dp
+internal val HIGHLIGHT_INFLATE = 4.dp
 private const val HIGHLIGHT_FILL_ALPHA = 0.28f
 private const val HIGHLIGHT_RULE_ALPHA = 0.7f
 
