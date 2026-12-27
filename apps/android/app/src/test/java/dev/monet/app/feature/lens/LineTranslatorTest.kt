@@ -323,13 +323,24 @@ class LineTranslatorTest {
     }
 
     @Test
-    fun `a stale line is asked again and still shown when that fails`() = run {
+    fun `a stale line shows at once while it is asked again, and stays when that fails`() = run {
         index.put(lang.key("line0"), LineValue("old", null, now - LineIndex.FRESH_FOR_MS - 1))
         request(session(listOf("line0")))
         assertEquals(listOf("line0"), api.streams[0].texts)
-        assertEquals(ChipText.Loading, chip("line0"))
+        assertEquals(ChipText.Text("old"), chip("line0"))
         cut(0)
         assertEquals(ChipText.Text("old"), chip("line0"))
+    }
+
+    @Test
+    fun `a new answer replaces the stale one and is published`() = run {
+        index.put(lang.key("line0"), LineValue("old", null, now - LineIndex.FRESH_FOR_MS - 1))
+        request(session(listOf("line0")))
+        val before = changes
+        send(0, "line0")
+        settle()
+        assertEquals(text("line0"), chip("line0"))
+        assertEquals(before + 1, changes)
     }
 
     @Test

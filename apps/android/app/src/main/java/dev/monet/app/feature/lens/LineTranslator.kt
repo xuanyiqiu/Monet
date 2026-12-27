@@ -102,11 +102,9 @@ internal class LineTranslator(
     /** What the card shows for [text] right now. */
     fun chip(text: String, lang: LineLang): ChipText {
         val key = lang.key(text)
-        val value = index.peek(key)
-        if (value != null && index.isFresh(value)) return value.toChip()
+        // An old translation shows at once, and stays if asking again fails.
+        index.peek(key)?.let { return it.toChip() }
         if (isOnItsWay(key)) return ChipText.Loading
-        // An old translation is better than a failure.
-        if (value != null) return value.toChip()
         val failure = failed[key] ?: return ChipText.Loading
         return ChipText.Unavailable(failure.note)
     }
