@@ -9,14 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
-import dev.monet.app.core.network.AnnotateLinesRequest
-import dev.monet.app.core.network.AnnotationContext
-import dev.monet.app.core.network.ApiException
 import dev.monet.app.core.network.Lang
-import dev.monet.app.core.network.LineInput
 import dev.monet.app.core.network.SourceLang
 import dev.monet.app.core.settings.readScrimAlpha
-import dev.monet.app.feature.detail.underlineStyle
 import dev.monet.app.feature.lens.capture.CaptureHold
 import dev.monet.app.feature.lens.capture.CaptureSize
 import dev.monet.app.feature.lens.capture.DETACH_WHEN_IDLE
@@ -36,7 +31,6 @@ import dev.monet.app.feature.lens.capture.excludeRegions
 import dev.monet.app.feature.lens.capture.dropChrome
 import dev.monet.app.feature.lens.capture.groupIntoBlocks
 import dev.monet.app.feature.lens.capture.isReadable
-import dev.monet.app.feature.lens.capture.matchKey
 import dev.monet.app.feature.lens.capture.reanchorIndex
 import dev.monet.app.ui.theme.Spacing
 import kotlin.coroutines.cancellation.CancellationException
@@ -49,8 +43,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import dev.monet.app.R
-import dev.monet.app.core.ui.UiText
-import dev.monet.app.core.ui.uiText
 
 /**
  * Auto mode. Reads the screen into units, walks them a few at a time, highlights the active ones
@@ -77,6 +69,14 @@ internal class ReadingController(
     private var hold: CaptureHold? = null
     private val history = ReadHistory()
     private val store = TranslationStore(host::now)
+    private val translator = LineTranslator(
+        scope = host.scope,
+        store = store,
+        annotateLines = { host.container.api.annotateLines(it) },
+        activeUnits = { ui?.session?.active.orEmpty() },
+        onChanged = ::publish,
+        onError = { Log.e(TAG, "Translating the screen failed", it) },
+    )
     private var bandView: View? = null
     private var cardView: View? = null
     private var cardParams: WindowManager.LayoutParams? = null
@@ -110,6 +110,7 @@ internal class ReadingController(
 
     fun stop() {
         readJob?.cancel()
+        translator.cancelAll()
         tickJob?.cancel()
         tickJob = null
         capturer()?.onFrame = null
@@ -229,6 +230,7 @@ internal class ReadingController(
                     cardAlpha = readableAlpha(),
                     textScale = textScale,
                 )
+                translator.onPageChanged(units)
                 reread.done()
                 ensureBand()
                 ensureCard()
@@ -450,16 +452,12 @@ internal class ReadingController(
     private fun retry() {
         val state = ui ?: return
         val pair = lang ?: return
-        state.session.active.forEach { store.forget(it.text, pair.first, pair.second) }
+        translator.forgetFailed(state.session.active, pair.first, pair.second)
         publish()
         requestTranslations()
     }
 
-    /**
-     * One batched request for the whole page, in reading order from the active step on, so the
-     * active lines arrive first and Next is instant. Lines already loading, translated, or failed
-     * within the last 30 s are skipped.
-     */
+    /** Asks for the lines on screen and the next step's; see [LineTranslator]. */
     private fun requestTranslations() {
         if (ui == null) return
         host.scope.launch {
@@ -468,54 +466,7 @@ internal class ReadingController(
             val source = settings.sourceLang
             lang = target to source
             val session = ui?.session ?: return@launch
-            val ordered = session.units.drop(session.index) + session.units.take(session.index)
-            val wanted = ordered
-                .filter { store.needsRequest(it.text, target, source) }
-                .distinctBy { matchKey(it.text) }
-                .take(MAX_LINES)
-            if (wanted.isEmpty()) {
-                publish()
-                return@launch
-            }
-            wanted.forEach { store.put(it.text, target, source, ChipText.Loading) }
-            publish()
-            try {
-                val response = host.container.api.annotateLines(
-                    AnnotateLinesRequest(
-                        lines = wanted.map { LineInput(it.id, it.text.take(MAX_LINE_CHARS)) },
-                        targetLang = target,
-                        sourceLang = source,
-                        context = AnnotationContext(
-                            surrounding = session.units.joinToString(" ") { it.text }.take(MAX_CONTEXT_CHARS),
-                            app = SCREEN_OCR_HINT,
-                        ),
-                    ),
-                )
-                val byId = wanted.associateBy { it.id }
-                response.lines.forEach { line ->
-                    val unit = byId[line.id] ?: return@forEach
-                    store.put(
-                        unit.text, target, source,
-                        if (line.translation.isBlank()) {
-                            ChipText.Unavailable(null)
-                        } else {
-                            ChipText.Text(line.translation, line.expressions.firstOrNull()?.kind?.underlineStyle())
-                        },
-                    )
-                }
-                // Anything the server skipped must not stay "loading" forever.
-                wanted.forEach { if (store.get(it.text, target, source) == ChipText.Loading) store.put(it.text, target, source, ChipText.Unavailable(null)) }
-            } catch (e: CancellationException) {
-                wanted.forEach { if (store.get(it.text, target, source) == ChipText.Loading) store.forget(it.text, target, source) }
-                throw e
-            } catch (e: ApiException) {
-                val note = if (e.isOffline) uiText(R.string.common_unreachable) else e.problem?.title?.let { UiText.Raw(it) }
-                wanted.forEach { store.put(it.text, target, source, ChipText.Unavailable(note)) }
-            } catch (e: Exception) {
-                Log.e(TAG, "Translating the screen failed", e)
-                wanted.forEach { store.put(it.text, target, source, ChipText.Unavailable(null)) }
-            }
-            publish()
+            translator.request(session, target, source)
         }
     }
 
@@ -527,15 +478,9 @@ internal class ReadingController(
         const val FRAME_ATTEMPTS = 14
         const val FRAME_RETRY_MS = 100L
         const val DISPLAY_CHANGE_SETTLE_MS = 600L
-        const val MAX_LINES = 40
         const val TOOLBAR_HEIGHT_DP = 56
-        const val MAX_LINE_CHARS = 500
-        const val MAX_CONTEXT_CHARS = 1_800
         const val DEFAULT_CARD_ALPHA = 0.9f
         const val CARD_MAX_HEIGHT_FRACTION = 0.35f
-
-        /** Tells the API the text was read off the screen, so it can allow for OCR slips. */
-        const val SCREEN_OCR_HINT = "screen-ocr"
         val Margin = Spacing.x3
 
         /** Card height assumed before it has been measured. */
