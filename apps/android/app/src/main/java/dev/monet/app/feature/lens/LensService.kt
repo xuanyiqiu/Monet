@@ -8,10 +8,10 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.PixelFormat
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
-import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
@@ -64,8 +64,9 @@ class LensService : Service() {
     private var expanded by mutableStateOf(false)
     private var rightSide by mutableStateOf(true)
     private var collapsedY = 0
-    private var lastRawX = 0f
-    private var lastRawY = 0f
+    private var held by mutableStateOf(false)
+    private var raisePending = false
+    private val touch by lazy { BubbleTouch(this, bubbleWindow) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -146,6 +147,8 @@ class LensService : Service() {
 
     override fun onDestroy() {
         if (started) {
+            touch.cancel()
+            touch.stopGlide()
             select.close()
             detail.close()
             reading.stop()
@@ -201,10 +204,13 @@ class LensService : Service() {
         select.close()
         reading.onDisplayChanged()
         // Keep the bubble on its edge of the new screen, collapsed.
+        touch.cancel()
+        touch.stopGlide()
         expanded = false
-        bubbleParams.width = host.px(BubbleSize)
-        bubbleParams.x = if (rightSide) size.first - bubbleParams.width else 0
-        bubbleParams.y = clampY(collapsedY, bubbleView?.height ?: 0, size.second)
+        val bounds = bubbleBounds()
+        bubbleParams.width = host.px(BubbleSlot)
+        bubbleParams.x = if (rightSide) bounds.right else bounds.left
+        bubbleParams.y = bounds.clamp(bubbleParams.x.toFloat(), collapsedY.toFloat()).y
         collapsedY = bubbleParams.y
         bubbleView?.let { host.update(it, bubbleParams) }
     }
@@ -212,17 +218,13 @@ class LensService : Service() {
     // ---- Bubble and pill -------------------------------------------------------------------
 
     private fun addBubble() {
-        bubbleParams = WindowManager.LayoutParams(
-            host.px(BubbleSize),
+        // In display pixels, like every other window of the Lens, so the finger, the screen edges and
+        // the captured frames share one set of coordinates.
+        bubbleParams = host.params(
+            host.px(BubbleSlot),
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = displaySize.first - host.px(BubbleSize)
-            y = displaySize.second / 3
-        }
+            y = displaySize.second / 3,
+        ).apply { x = bubbleBounds().right }
         collapsedY = bubbleParams.y
         rightSide = true
 
@@ -230,12 +232,7 @@ class LensService : Service() {
         val actions = LensOverlayActions(
             onToggle = { applyExpanded(!expanded) },
             onTurnOff = { stopSelf() },
-            onDragStart = { x, y ->
-                lastRawX = bubbleParams.x + x
-                lastRawY = bubbleParams.y + y
-            },
-            onDrag = { x, y -> dragTo(bubbleParams.x + x, bubbleParams.y + y) },
-            onDragEnd = ::snap,
+            onBubbleTouch = { touch.onTouch(it) },
             onMode = { mode ->
                 if (mode == LensMode.OFF) {
                     stopSelf()
@@ -257,7 +254,7 @@ class LensService : Service() {
         )
         val bubble = host.composeView {
             val state by LensState.state.collectAsState()
-            LensOverlay(state, expanded, rightSide, actions)
+            LensOverlay(state, expanded, rightSide, actions, held)
         }
         bubbleView = bubble
         host.add(bubble, bubbleParams)
@@ -265,6 +262,11 @@ class LensService : Service() {
 
     /** Windows stack in the order they were added; adding the bubble again puts it back on top. */
     private fun raiseBubble() {
+        // Removing the window would end the touch that is on it.
+        if (held) {
+            raisePending = true
+            return
+        }
         val bubble = bubbleView ?: return
         host.remove(bubble)
         host.add(bubble, bubbleParams)
@@ -285,14 +287,14 @@ class LensService : Service() {
      */
     private fun controlZones(): List<SelRect> {
         if (bubbleView?.visibility != View.VISIBLE) return emptyList()
-        val height = host.px(if (expanded) PILL_MAX_HEIGHT else BubbleSize)
-        val slack = host.statusBarPx()
-        val zone = SelRect(bubbleParams.x, bubbleParams.y, bubbleParams.x + bubbleParams.width, bubbleParams.y + height + slack)
+        val height = if (expanded) pillMaxHeightPx() else host.px(BubbleSlot)
+        val zone = SelRect(bubbleParams.x, bubbleParams.y, bubbleParams.x + bubbleParams.width, bubbleParams.y + height)
         return controlRegions() + zone
     }
 
     private fun collapseForCapture(): Boolean {
-        if (!expanded) return false
+        // Not while a finger is on the bubble: the window must not move under it.
+        if (!expanded || held) return false
         applyExpanded(false)
         return true
     }
@@ -302,39 +304,87 @@ class LensService : Service() {
         reading.paused = open || detail.isOpen || select.isOpen
     }
 
-    private fun dragTo(rawX: Float, rawY: Float) {
-        // Pointer positions are window-local and the window moves under the finger, so track raw deltas.
-        bubbleParams.x += (rawX - lastRawX).toInt()
-        bubbleParams.y = clampY(bubbleParams.y + (rawY - lastRawY).toInt(), bubbleView?.height ?: 0, displaySize.second)
-        lastRawX = rawX
-        lastRawY = rawY
-        collapsedY = bubbleParams.y
-        bubbleView?.let { host.update(it, bubbleParams) }
-        reading.notifyOwnChange()
+    /** Where the bubble's window may be on the current screen. */
+    private fun bubbleBounds(): BubbleBounds {
+        val insets = host.systemInsets()
+        val size = host.px(BubbleSlot)
+        return BubbleBounds(
+            left = insets.left,
+            top = insets.top,
+            right = displaySize.first - insets.right - size,
+            bottom = displaySize.second - insets.bottom - size,
+        )
     }
 
-    private fun snap() {
-        rightSide = isOnRightHalf(bubbleParams.x, bubbleParams.width, displaySize.first)
-        bubbleParams.x = snapToEdgeX(bubbleParams.x, bubbleParams.width, displaySize.first)
+    private fun moveBubble(x: Int, y: Int) {
+        bubbleParams.x = x
+        bubbleParams.y = y
         bubbleView?.let { host.update(it, bubbleParams) }
-        reading.notifyOwnChange()
+    }
+
+    private val bubbleWindow = object : BubbleTouch.Window {
+        override fun position() = BubblePoint(bubbleParams.x, bubbleParams.y)
+
+        override fun bounds() = bubbleBounds()
+
+        override fun moveTo(point: BubblePoint) {
+            moveBubble(point.x, point.y)
+            collapsedY = point.y
+        }
+
+        override fun onHeld(held: Boolean) {
+            this@LensService.held = held
+            if (!held && raisePending) {
+                raisePending = false
+                // Not from inside the touch that is being handled.
+                Handler(Looper.getMainLooper()).post { if (bubbleView != null) raiseBubble() }
+            }
+        }
+
+        override fun onTap() = applyExpanded(!expanded)
+
+        override fun onLongPress() = stopSelf()
+
+        /** The pill does not travel: it closes, and the bubble stays where it was on the screen. */
+        override fun onDragStart() {
+            if (!expanded) return
+            expanded = false
+            val width = host.px(BubbleSlot)
+            val x = if (rightSide) bubbleParams.x + bubbleParams.width - width else bubbleParams.x
+            bubbleParams.width = width
+            moveBubble(x, bubbleParams.y)
+            collapsedY = bubbleParams.y
+        }
+
+        override fun onReleased(target: BubblePoint) {
+            rightSide = target.x == bubbleBounds().right
+            collapsedY = target.y
+        }
+
+        override fun onMoved() = reading.notifyOwnChange()
     }
 
     private fun applyExpanded(value: Boolean) {
-        if (value == expanded && bubbleView != null && bubbleParams.width == host.px(if (value) OverlayPillWidth else BubbleSize)) return
+        if (value == expanded && bubbleView != null && bubbleParams.width == host.px(if (value) OverlayPillWidth else BubbleSlot)) return
+        touch.stopGlide()
         if (value) collapsedY = bubbleParams.y
         expanded = value
-        bubbleParams.width = host.px(if (value) OverlayPillWidth else BubbleSize)
-        bubbleParams.x = if (rightSide) displaySize.first - bubbleParams.width else 0
+        val bounds = bubbleBounds()
+        bubbleParams.width = host.px(if (value) OverlayPillWidth else BubbleSlot)
+        bubbleParams.x = if (rightSide) bounds.right + host.px(BubbleSlot) - bubbleParams.width else bounds.left
         // An open pill near the bottom edge would hang off the screen: lift it, and put it back after.
         bubbleParams.y = if (value) {
-            pillTop(collapsedY, host.px(PILL_MAX_HEIGHT), displaySize.second - host.navigationBarPx())
+            pillTop(collapsedY, pillMaxHeightPx(), displaySize.second - host.systemInsets().bottom)
         } else {
             collapsedY
         }
         bubbleView?.let { host.update(it, bubbleParams) }
         if (started) reading.notifyOwnChange()
     }
+
+    /** How tall the open pill can get; large fonts stack its choices. */
+    private fun pillMaxHeightPx(): Int =
+        (host.px(PILL_MAX_HEIGHT) * maxOf(1f, resources.configuration.fontScale * 0.8f)).toInt()
 
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(

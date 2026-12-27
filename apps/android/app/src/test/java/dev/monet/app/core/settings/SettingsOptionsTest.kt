@@ -43,7 +43,8 @@ class SettingsOptionsTest {
 
     @Test
     fun `opacity snaps and drives bubble and scrim alpha`() {
-        assertEquals(60, snapOpacityPercent(55))
+        assertEquals(60, snapOpacityPercent(58))
+        listOf(40, 60, 80, 100).forEach { assertEquals(it, snapOpacityPercent(it)) }
         assertEquals(100, snapOpacityPercent(999))
         assertEquals(0.4f, bubbleIdleAlpha(40), 0.001f)
         assertEquals(0.6f, bubbleIdleAlpha(DEFAULT_OPACITY_PERCENT), 0.001f)

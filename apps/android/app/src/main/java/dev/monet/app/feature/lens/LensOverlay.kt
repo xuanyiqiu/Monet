@@ -1,12 +1,33 @@
 package dev.monet.app.feature.lens
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextAlign
+import dev.monet.app.core.settings.LINES_OPTIONS
+import dev.monet.app.core.settings.snapLines
+import dev.monet.app.ui.components.SegmentText
+import dev.monet.app.ui.components.SlimSegmentedControl
+import dev.monet.app.ui.components.Stepper
+import dev.monet.app.ui.components.largeText
+import android.view.MotionEvent
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +43,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,13 +55,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -57,9 +76,8 @@ import dev.monet.app.core.ui.asString
 class LensOverlayActions(
     val onToggle: () -> Unit,
     val onTurnOff: () -> Unit,
-    val onDragStart: (x: Float, y: Float) -> Unit,
-    val onDrag: (x: Float, y: Float) -> Unit,
-    val onDragEnd: () -> Unit,
+    /** Raw touches on the bubble: tap, long press and drag are told apart by [BubbleTouch]. */
+    val onBubbleTouch: (MotionEvent) -> Boolean,
     val onMode: (LensMode) -> Unit,
     val onLines: (Int) -> Unit,
     val onRead: () -> Unit,
@@ -71,72 +89,74 @@ class LensOverlayActions(
 )
 
 val BubbleSize = 48.dp
+
+/** The bubble's place in its window: room for it to grow while held. */
+val BubbleSlot = 56.dp
+private const val HELD_SCALE = 1.1f
 val OverlayPillWidth = 272.dp
 
 @Composable
-fun LensOverlay(state: LensUiState, expanded: Boolean, rightSide: Boolean, actions: LensOverlayActions) {
-    var touches by remember { mutableIntStateOf(0) }
+fun LensOverlay(
+    state: LensUiState,
+    expanded: Boolean,
+    rightSide: Boolean,
+    actions: LensOverlayActions,
+    held: Boolean = false,
+) {
     var idle by remember { mutableStateOf(false) }
     // Fades to 60% after 3 s without interaction; stays solid while the pill is open.
-    LaunchedEffect(touches, expanded) {
+    LaunchedEffect(held, expanded) {
         idle = false
-        if (!expanded) {
+        if (!expanded && !held) {
             delay(3_000)
             idle = true
         }
     }
     val alpha by animateFloatAsState(if (idle) bubbleIdleAlpha(state.overlayOpacity) else 1f, label = "bubbleAlpha")
+    // Solid from the first frame of a touch, without waiting for the fade back in.
+    val shownAlpha = if (held) 1f else alpha
 
     Column(
-        Modifier.fillMaxWidth().alpha(alpha),
+        Modifier.fillMaxWidth().alpha(shownAlpha),
         horizontalAlignment = if (rightSide) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(Spacing.x2),
     ) {
-        Bubble(
-            actions = actions,
-            onTouch = { touches++ },
-        )
+        Bubble(actions, held)
         if (expanded) ModePill(state, actions)
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun Bubble(actions: LensOverlayActions, onTouch: () -> Unit) {
+private fun Bubble(actions: LensOverlayActions, held: Boolean) {
     val c = Monet.colors
     val bubbleDescription = stringResource(R.string.lens_bubble_desc)
     val openLabel = stringResource(R.string.lens_bubble_open)
     val offLabel = stringResource(R.string.lens_bubble_off)
+    val scale by animateFloatAsState(if (held) HELD_SCALE else 1f, tween(120), label = "bubbleScale")
     Box(
         Modifier
-            .size(BubbleSize)
-            .clip(CircleShape)
-            .background(c.surface)
-            .border(1.dp, c.hairline, CircleShape)
+            .size(BubbleSlot)
             .semantics(mergeDescendants = true) {
                 contentDescription = bubbleDescription
+                role = Role.Button
                 onClick(openLabel) { actions.onToggle(); true }
                 onLongClick(offLabel) { actions.onTurnOff(); true }
             }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = { onTouch() },
-                    onTap = { actions.onToggle() },
-                    onLongPress = { actions.onTurnOff() },
-                )
-            }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { actions.onDragStart(it.x, it.y) },
-                    onDragEnd = actions.onDragEnd,
-                    onDragCancel = actions.onDragEnd,
-                ) { change, _ ->
-                    change.consume()
-                    actions.onDrag(change.position.x, change.position.y)
-                }
-            },
+            .pointerInteropFilter(onTouchEvent = actions.onBubbleTouch),
         contentAlignment = Alignment.Center,
     ) {
-        SealMark(Modifier.size(24.dp))
+        Box(
+            Modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .size(BubbleSize)
+                .clip(CircleShape)
+                .background(c.surface)
+                .border(1.dp, c.hairline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            SealMark(Modifier.size(24.dp))
+        }
     }
 }
 
@@ -153,6 +173,7 @@ fun SealMark(modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModePill(state: LensUiState, actions: LensOverlayActions) {
     val c = Monet.colors
@@ -160,16 +181,26 @@ private fun ModePill(state: LensUiState, actions: LensOverlayActions) {
     Column(
         Modifier
             .widthIn(max = OverlayPillWidth)
+            // Scrolls rather than being cut where the screen is short or the font very large.
+            .heightIn(max = (LocalConfiguration.current.screenHeightDp.dp - 120.dp).coerceAtLeast(160.dp))
             .background(c.surface, shape)
             .border(1.dp, c.hairline, shape)
+            .verticalScroll(rememberScrollState())
             .padding(Spacing.x2),
         verticalArrangement = Arrangement.spacedBy(Spacing.x1),
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.x1)) {
-            Segment(stringResource(R.string.lens_mode_auto), state.mode == LensMode.AUTO, Modifier.weight(1f)) { actions.onMode(LensMode.AUTO) }
-            Segment(stringResource(R.string.lens_mode_select), state.mode == LensMode.SELECT, Modifier.weight(1f)) { actions.onMode(LensMode.SELECT) }
-            Segment(stringResource(R.string.lens_mode_off), false, Modifier.weight(1f)) { actions.onMode(LensMode.OFF) }
-        }
+        val modes = mapOf(
+            LensMode.AUTO to stringResource(R.string.lens_mode_auto),
+            LensMode.SELECT to stringResource(R.string.lens_mode_select),
+            LensMode.OFF to stringResource(R.string.lens_mode_off),
+        )
+        SlimSegmentedControl(
+            options = modes.keys.toList(),
+            selected = state.mode,
+            onSelect = actions.onMode,
+            modifier = Modifier.fillMaxWidth(),
+            vertical = largeText(),
+        ) { mode, selected -> SegmentText(modes.getValue(mode), selected) }
         if (state.captureLost) {
             Text(
                 stringResource(R.string.lens_capture_ended),
@@ -177,95 +208,74 @@ private fun ModePill(state: LensUiState, actions: LensOverlayActions) {
                 color = c.inkMuted,
                 modifier = Modifier.padding(horizontal = Spacing.x2, vertical = Spacing.x1),
             )
-            Segment(stringResource(R.string.lens_resume_capture), false, Modifier.fillMaxWidth()) { actions.onResumeCapture() }
+            PillAction(stringResource(R.string.lens_resume_capture), Modifier.fillMaxWidth(), accent = true, onClick = actions.onResumeCapture)
         } else if (state.mode == LensMode.SELECT) {
-            Segment(stringResource(R.string.lens_select_on_screen), false, Modifier.fillMaxWidth()) { actions.onSelect() }
+            PillAction(stringResource(R.string.lens_select_on_screen), Modifier.fillMaxWidth(), accent = true, onClick = actions.onSelect)
         } else if (state.reading == null) {
-            Segment(stringResource(R.string.lens_start_reading), false, Modifier.fillMaxWidth()) { actions.onRead() }
+            PillAction(stringResource(R.string.lens_start_reading), Modifier.fillMaxWidth(), accent = true, onClick = actions.onRead)
         } else {
             val reading = state.reading
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.x1),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Segment(stringResource(R.string.lens_prev), false, Modifier.weight(1f), enabled = reading.hasPrev) { actions.onPrev() }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                PillIcon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.lens_prev), reading.hasPrev, actions.onPrev)
                 Text(
                     reading.label.asString(),
                     style = Monet.type.label,
                     color = c.inkMuted,
-                    modifier = Modifier.weight(1.2f).padding(horizontal = Spacing.x1),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
                 )
-                Segment(stringResource(R.string.lens_next), false, Modifier.weight(1f), enabled = reading.hasNext) { actions.onNext() }
+                PillIcon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.lens_next), reading.hasNext, actions.onNext)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.x1)) {
-                Segment(stringResource(R.string.lens_read_again), false, Modifier.weight(1f)) { actions.onRead() }
-                Segment(stringResource(R.string.lens_stop), false, Modifier.weight(1f)) { actions.onStopReading() }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                PillAction(stringResource(R.string.lens_read_again), onClick = actions.onRead)
+                PillAction(stringResource(R.string.lens_stop), onClick = actions.onStopReading)
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Spacing.x2),
-            verticalAlignment = Alignment.CenterVertically,
+        HorizontalDivider(Modifier.padding(horizontal = Spacing.x2), color = c.hairline)
+        val linesTitle = stringResource(R.string.lens_lines_per_step)
+        FlowRow(
+            Modifier.fillMaxWidth().padding(start = Spacing.x2),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(stringResource(R.string.lens_lines_per_step), style = Monet.type.label, color = c.inkMuted)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StepButton("–", stringResource(R.string.lens_fewer_lines), state.linesPerStep > MIN_LINES_PER_STEP) {
-                    actions.onLines(stepLines(state.linesPerStep, -1))
-                }
-                Text(linesLabel(state.linesPerStep).asString(), style = Monet.type.title, color = c.ink)
-                StepButton("+", stringResource(R.string.lens_more_lines), state.linesPerStep < MAX_LINES_PER_STEP) {
-                    actions.onLines(stepLines(state.linesPerStep, +1))
-                }
-            }
+            Text(linesTitle, style = Monet.type.label, color = c.inkMuted, modifier = Modifier.align(Alignment.CenterVertically))
+            Stepper(
+                index = LINES_OPTIONS.indexOf(snapLines(state.linesPerStep)),
+                count = LINES_OPTIONS.size,
+                onIndex = { actions.onLines(LINES_OPTIONS[it]) },
+                label = linesTitle,
+                valueText = linesLabel(state.linesPerStep).asString(),
+                lessLabel = stringResource(R.string.lens_fewer_lines),
+                moreLabel = stringResource(R.string.lens_more_lines),
+            )
         }
     }
 }
 
+/** A quiet text action: no box, the seal colour only for the one thing to do next. */
 @Composable
-private fun Segment(
-    label: String,
-    selected: Boolean,
-    modifier: Modifier,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
+private fun PillAction(label: String, modifier: Modifier = Modifier, accent: Boolean = false, onClick: () -> Unit) {
     val c = Monet.colors
-    val shape = RoundedCornerShape(Radius.sm)
     Box(
         modifier
             .heightIn(min = 48.dp)
-            .clip(shape)
-            .background(if (selected) c.sealSoft else androidx.compose.ui.graphics.Color.Transparent)
-            .border(1.dp, if (selected) c.seal else c.hairline, shape)
-            .semantics { role = Role.RadioButton; this.selected = selected }
-            .clickable(enabled = enabled, onClick = onClick),
+            .clip(RoundedCornerShape(Radius.sm))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = Spacing.x3, vertical = Spacing.x2),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            style = Monet.type.label,
-            color = if (!enabled) c.inkFaint else if (selected) c.seal else c.ink,
-        )
+        Text(label, style = Monet.type.label, color = if (accent) c.seal else c.ink, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
-private fun StepButton(glyph: String, description: String, enabled: Boolean, onClick: () -> Unit) {
+private fun PillIcon(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
     val c = Monet.colors
-    Box(
-        Modifier
-            .size(48.dp)
-            .semantics { contentDescription = description; role = Role.Button }
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(glyph, style = Monet.type.title, color = if (enabled) c.ink else c.inkFaint)
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
+        Icon(icon, contentDescription = description, tint = if (enabled) c.ink else c.inkFaint)
     }
 }
 
-private val previewActions = LensOverlayActions({}, {}, { _, _ -> }, { _, _ -> }, {}, {}, {}, {}, {}, {}, {}, {}, {})
+private val previewActions = LensOverlayActions({}, {}, { false }, {}, {}, {}, {}, {}, {}, {}, {})
 
 @Preview(name = "Lens expanded light", showBackground = true, widthDp = 320, heightDp = 220)
 @Composable

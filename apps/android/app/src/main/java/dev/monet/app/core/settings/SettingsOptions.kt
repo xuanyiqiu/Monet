@@ -24,7 +24,7 @@ fun stepLinesOption(current: Int, delta: Int): Int {
 }
 
 /** Overlay opacity as a percentage of the idle (resting) state. */
-val OPACITY_OPTIONS: List<Int> = listOf(40, 60, 80, 100)
+val OPACITY_OPTIONS: List<Int> = (40..100 step 10).toList()
 const val DEFAULT_OPACITY_PERCENT = 60
 
 fun snapOpacityPercent(value: Int): Int = OPACITY_OPTIONS.minByOrNull { abs(it - value) } ?: DEFAULT_OPACITY_PERCENT

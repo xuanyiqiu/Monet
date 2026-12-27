@@ -3,10 +3,12 @@ package dev.monet.app.feature.lens
 import android.app.Service
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -47,6 +49,16 @@ internal class LensHost(
     fun statusBarPx(): Int = systemDimenPx("status_bar_height")
 
     fun navigationBarPx(): Int = systemDimenPx("navigation_bar_height")
+
+    /** The edges of the display taken by the system bars and the cutout, in the current rotation. */
+    fun systemInsets(): Rect {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val insets = windowManager.maximumWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            return Rect(insets.left, insets.top, insets.right, insets.bottom)
+        }
+        return Rect(0, statusBarPx(), 0, navigationBarPx())
+    }
 
     private fun systemDimenPx(name: String): Int {
         val id = service.resources.getIdentifier(name, "dimen", "android")
