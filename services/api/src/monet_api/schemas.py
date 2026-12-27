@@ -3,7 +3,7 @@
 import warnings
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -140,6 +140,11 @@ class LineAnnotation(_Model):
     translation: str
     tokens: list[Token]
     expressions: list[Expression]
+
+
+class LineStreamEvent(_Model):
+    type: Literal["line", "done"]
+    line: LineAnnotation | None = None
 
 
 class AnnotateLinesResponse(_Model):

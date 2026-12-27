@@ -16,6 +16,8 @@ import threading
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import AsyncIterator
+from contextlib import aclosing, contextmanager
 from datetime import UTC, datetime
 
 from monet_api.llm.base import LLMError, LLMProvider, LLMRateLimited, LLMUnavailable
@@ -88,8 +90,10 @@ METRICS = {
     "monet_llm_hedges_total": ("counter", "Extra LLM attempts started because the current one was slow."),
     "monet_translation_cache_total": (
         "counter",
-        "Lines (fast) and texts (full) by where the answer came from: hit, miss (model asked) or shared.",
+        "Lines (fast, stream) and texts (full) by where the answer came from: hit, miss or shared.",
     ),
+    "monet_lines_stream_first_line_seconds": ("histogram", "Streamed screen: time to the first line."),
+    "monet_lines_stream_last_line_seconds": ("histogram", "Streamed screen: time to the last line."),
 }
 
 
@@ -226,12 +230,15 @@ class InstrumentedProvider:
         self.metrics = metrics
         self.name = inner.name
         self.model = inner.model
+        if hasattr(inner, "stream_text"):  # only then: callers check for it
+            self.stream_text = self._stream_text
 
-    async def complete_json(self, system: str, user: str) -> dict:
+    @contextmanager
+    def _recorded(self):
         started = time.perf_counter()
         outcome = "ok"
         try:
-            return await self.inner.complete_json(system, user)
+            yield
         except LLMRateLimited:
             outcome = "rate_limited"
             raise
@@ -241,10 +248,20 @@ class InstrumentedProvider:
         except LLMError:
             outcome = "error"
             raise
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
             outcome = "cancelled"  # e.g. the loser of a hedged request
             raise
         finally:
             labels = {"provider": self.name, "model": self.model}
             self.metrics.inc("monet_llm_calls_total", outcome=outcome, **labels)
             self.metrics.observe("monet_llm_call_duration_seconds", time.perf_counter() - started, **labels)
+
+    async def complete_json(self, system: str, user: str) -> dict:
+        with self._recorded():
+            return await self.inner.complete_json(system, user)
+
+    async def _stream_text(self, system: str, user: str) -> AsyncIterator[str]:
+        with self._recorded():
+            async with aclosing(self.inner.stream_text(system, user)) as deltas:
+                async for delta in deltas:
+                    yield delta

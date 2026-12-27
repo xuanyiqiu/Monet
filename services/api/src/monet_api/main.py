@@ -25,6 +25,7 @@ from monet_api.documents.store import (
 from monet_api.feedback import MemoryFeedbackRepo
 from monet_api.jobs import Job, PgJobQueue, Worker
 from monet_api.llm import LLMProvider, build_provider
+from monet_api.llm.streaming import LineStreamer
 from monet_api.nlp.lexicon import Lexicon, load_lexicon
 from monet_api.nlp.tokenize import Tokenizer
 from monet_api.observability import InstrumentedProvider, Metrics, ObservabilityMiddleware, configure_logging
@@ -101,14 +102,24 @@ def create_app(settings: Settings | None = None, llm: LLMProvider | None = None)
     metrics = Metrics()
     app.state.settings = settings
     app.state.metrics = metrics
+    provider = InstrumentedProvider(llm, metrics) if llm else build_provider(settings, metrics)
+    streamer = LineStreamer(
+        provider,
+        first_line_s=settings.llm_stream_first_line_s,
+        stall_s=settings.llm_stream_stall_s,
+        deadline_s=settings.llm_deadline_fast_s or 30.0,
+        max_calls=settings.llm_stream_max_calls,
+        on_hedge=lambda kind: metrics.inc("monet_llm_hedges_total", kind=kind),
+    )
     app.state.annotator = Annotator(
         lexicon,
         tokenizer,
-        InstrumentedProvider(llm, metrics) if llm else build_provider(settings, metrics),
+        provider,
         TieredCache(MemoryCache(), settings.redis_url),
         lines_per_call=settings.lines_per_llm_call,
         lines_concurrency=settings.lines_llm_concurrency,
         metrics=metrics,
+        streamer=streamer,
     )
     app.state.rate_limiter = build_rate_limiter(settings)
     repo: DocumentRepo = db.PgDocumentRepo(engine) if engine is not None else MemoryDocumentRepo()

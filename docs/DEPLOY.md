@@ -41,6 +41,18 @@ A Gemini-wide outage (503 on every model, or the shared free-key quota) takes th
    ```
 3. Entries are `model` (the primary `MONET_LLM_PROVIDER`) or `<provider>:<model>` with provider `gemini` or `openai_compat`. Optional `MONET_LLM_COMPAT_JSON_MODE=false` for vendors that reject `response_format`. If the key or base URL is missing, the prefixed entries are skipped with one startup warning. Each `provider/model` has its own cool-down, so Gemini entries can cool down while the compat entry keeps serving.
 
+## Streamed screen (`POST /v1/annotate/lines/stream`)
+One model call translates a whole screen and each line is sent as soon as it is complete (NDJSON). Any proxy in front must not buffer: the response sets `X-Accel-Buffering: no`, and compression must stay off for `application/x-ndjson`.
+
+| Setting (`MONET_` prefix) | Default | Meaning |
+|---|---|---|
+| `LLM_STREAM_FIRST_LINE_S` | 1.2 | no line by then: a second attempt (same model if it is the first fast model or answered recently, else the next) |
+| `LLM_STREAM_STALL_S` | 2.0 | silent this long after that: one more attempt, for the missing lines only |
+| `LLM_STREAM_MAX_CALLS` | 4 | model calls per request, including failovers after 429 / 5xx |
+| `LLM_DEADLINE_FAST_S` | 10 | whole request; lines still missing come with an empty translation |
+
+Its expressions come from the dictionaries only. Metrics: `monet_lines_stream_first_line_seconds`, `monet_lines_stream_last_line_seconds`.
+
 ## Local smoke test of the image
 ```bash
 docker build -t monet-api services/api

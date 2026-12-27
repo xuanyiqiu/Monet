@@ -6,17 +6,34 @@ and dictionary hits (degraded mode) instead of an error.
 
 A line is asked for once: answers are cached, and callers that want one that is already being translated
 wait for that call instead of making another (see `_Flight`).
+
+`stream_lines` translates a whole screen in one streamed call and yields lines as they are ready. Its
+answers have no model expressions, so they are cached and shared apart from `annotate_lines`; it reuses
+that method's answers and calls, not the other way round.
 """
 
 import asyncio
 import json
 import logging
-from collections.abc import Coroutine
+import secrets
+import time
+from collections.abc import AsyncGenerator, Coroutine
 from dataclasses import dataclass
 
 from monet_api.cache import Cache, cache_key
 from monet_api.llm.base import LLMError, LLMProvider, depth_scope
-from monet_api.llm.prompts import PROMPT_VERSION, SYSTEM_FULL, SYSTEM_LINES, full_payload, lines_payload
+from monet_api.llm.prompts import (
+    PROMPT_VERSION,
+    STREAM_PROMPT_VERSION,
+    SYSTEM_FULL,
+    SYSTEM_LINES,
+    SYSTEM_STREAM,
+    full_payload,
+    lang_name,
+    lines_payload,
+    stream_payload,
+)
+from monet_api.llm.streaming import Job, LineStreamer
 from monet_api.nlp.langdetect import detect
 from monet_api.nlp.lexicon import Lexicon, Match, is_quantity
 from monet_api.nlp.phonetics import char_pinyin, join_range
@@ -72,6 +89,20 @@ class _Flight:
     keys: list[str]
     task: asyncio.Task[dict[str, dict]]
     waiters: int = 0
+
+
+@dataclass(eq=False)
+class _Session:
+    """A streamed call under way, shared line by line: `lines` holds each translation ("" if it failed)
+    as soon as it is known. Cancelled, like a `_Flight`, when nobody waits for any of its lines."""
+
+    lines: dict[str, asyncio.Future[str]]
+    task: asyncio.Task | None = None
+    waiters: int = 0
+
+    @property
+    def keys(self) -> list[str]:
+        return list(self.lines)
 
 
 @dataclass(slots=True)
@@ -131,6 +162,7 @@ class Annotator:
         lines_per_call: int = 10,
         lines_concurrency: int = 3,
         metrics: Metrics | None = None,
+        streamer: LineStreamer | None = None,
     ) -> None:
         self.lines_per_call = lines_per_call
         self.lines_concurrency = max(1, lines_concurrency)
@@ -140,6 +172,8 @@ class Annotator:
         self.cache = cache
         self.metrics = metrics
         self._flights: dict[str, _Flight] = {}  # by cache key; empty when nothing is being translated
+        self._sessions: dict[str, _Session] = {}  # the same for streamed lines
+        self.streamer = streamer or LineStreamer(llm)
 
     # ---------------------------------------------------------------- analysis (deterministic)
 
@@ -176,10 +210,18 @@ class Annotator:
         flight.task.add_done_callback(lambda _: self._land(flight))
         return flight
 
-    def _land(self, flight: _Flight) -> None:
+    def _land(self, flight: _Flight | _Session) -> None:
+        table = self._sessions if isinstance(flight, _Session) else self._flights
         for key in flight.keys:
-            if self._flights.get(key) is flight:
-                del self._flights[key]
+            if table.get(key) is flight:
+                del table[key]
+
+    def _release(self, flight: _Flight | _Session) -> None:
+        """One waiter fewer; the last to leave cancels a call still running."""
+        flight.waiters -= 1
+        if not flight.waiters and not flight.task.done():
+            self._land(flight)  # first, so that nobody joins a call that is being cancelled
+            flight.task.cancel()
 
     async def _wait(self, flights: list[_Flight]) -> dict[str, dict]:
         """Wait for calls, ours or not. Cancelling the caller cancels only those nobody else waits for."""
@@ -189,10 +231,7 @@ class Annotator:
             await asyncio.wait([f.task for f in flights])  # does not cancel the tasks when cancelled
         finally:
             for f in flights:
-                f.waiters -= 1
-                if not f.waiters and not f.task.done():
-                    self._land(f)  # first, so that nobody joins a call that is being cancelled
-                    f.task.cancel()
+                self._release(f)
         return {k: v for f in flights for k, v in f.task.result().items()}
 
     async def _ask_full(self, key: str, system: str, payload: str) -> dict[str, dict]:
@@ -342,6 +381,176 @@ class Annotator:
             )
         return tokens, exprs
 
+    # ---------------------------------------------------------------- streamed screen
+
+    def _prepare(self, req: AnnotateLinesRequest) -> tuple[list[str], list[Lang], list[Analysis], list[str]]:
+        """Texts, languages, analyses and fast cache keys of the request's lines."""
+        tgt = req.target_lang
+        texts = [normalize(line.text) or line.text for line in req.lines]
+        if req.source_lang == SourceLang.auto:
+            overall = detect(" ".join(texts))
+            langs = [detect(t, fallback=overall) for t in texts]
+        else:
+            langs = [Lang(req.source_lang.value)] * len(texts)
+        analyses = [self.analyze(t, lg) for t, lg in zip(texts, langs, strict=True)]
+        keys = [
+            cache_key(PROMPT_VERSION, self.llm.model, "fast", lg, tgt, fold(t)[0])
+            for t, lg in zip(texts, langs, strict=True)
+        ]
+        return texts, langs, analyses, keys
+
+    def _hint(self, a: Analysis) -> str | None:
+        facts = [f"{m.text} = {m.entry.meaning[:80]}" for m in a.matches[:3]]
+        return "; ".join(facts) or None
+
+    def _start_session(
+        self,
+        req: AnnotateLinesRequest,
+        todo: dict[str, int],
+        texts: list[str],
+        langs: list[Lang],
+        analyses: list[Analysis],
+    ) -> _Session:
+        """One streamed call for `todo` ({stream key: index of a line with it}), in that order."""
+        loop = asyncio.get_running_loop()
+        session = _Session({key: loop.create_future() for key in todo})
+        # numbers the text on screen cannot guess, so a line reading "3|..." cannot answer for another
+        base = secrets.randbelow(800) + 100
+        by_number = {base + n: (key, i) for n, (key, i) in enumerate(todo.items())}
+        tgt = req.target_lang.value
+        ctx = req.context.model_dump(exclude_none=True) if req.context else None
+        source = ", ".join(dict.fromkeys(lang_name(langs[i].value) for i in todo.values()))
+
+        def one_line(i: int) -> str:
+            return " ".join(texts[i].split())
+
+        def streamed(numbers: list[int]) -> tuple[str, str]:
+            lines = []
+            for n in numbers:
+                i = by_number[n][1]
+                hint = self._hint(analyses[i])
+                lines.append([n, one_line(i), hint] if hint else [n, one_line(i)])
+            return SYSTEM_STREAM, stream_payload(lines, source, tgt, ctx)
+
+        def whole(numbers: list[int]) -> tuple[str, str]:
+            lines = [
+                {
+                    "id": str(n),
+                    "text": one_line(by_number[n][1]),
+                    "candidates": self._candidates(analyses[by_number[n][1]]),
+                }
+                for n in numbers
+            ]
+            return SYSTEM_LINES, lines_payload(lines, langs[by_number[numbers[0]][1]].value, tgt, ctx)
+
+        async def deliver(n: int, translation: str) -> None:
+            key = by_number[n][0]
+            session.lines[key].set_result(translation)
+            await self.cache.set(key, {"translation": translation})
+
+        def landed(task: asyncio.Task) -> None:
+            if not task.cancelled() and (error := task.exception()):
+                log.error("line stream failed", exc_info=error)
+            for future in session.lines.values():
+                if not future.done():
+                    future.set_result("")
+            self._land(session)
+
+        session.task = asyncio.create_task(self.streamer.run(Job(streamed, whole), list(by_number), deliver))
+        self._sessions.update(dict.fromkeys(todo, session))
+        session.task.add_done_callback(landed)
+        return session
+
+    async def stream_lines(self, req: AnnotateLinesRequest) -> AsyncGenerator[LineAnnotation, None]:
+        """Every input line once, as soon as its translation is known: cached ones first."""
+        started = time.perf_counter()
+        tgt = req.target_lang
+        texts, langs, analyses, fast_keys = self._prepare(req)
+        keys = [
+            cache_key(STREAM_PROMPT_VERSION, self.llm.model, lg, tgt, fold(t)[0])
+            for t, lg in zip(texts, langs, strict=True)
+        ]
+        where: dict[str, list[int]] = {}  # stream key -> the lines that share it
+        for i, key in enumerate(keys):
+            where.setdefault(key, []).append(i)
+
+        async def cached(key: str) -> str | None:
+            hit = await self.cache.get(fast_keys[where[key][0]]) or await self.cache.get(key)
+            return (hit["translation"].strip() or None) if hit else None
+
+        found = await asyncio.gather(*(cached(k) for k in where))
+        known = {k: t for k, t in zip(where, found, strict=True) if t is not None}
+        sent: set[int] = set()
+
+        def line(i: int, translation: str) -> LineAnnotation:
+            tokens, exprs = self._build(analyses[i], tgt, [], [], True, Depth.fast)  # dictionaries only
+            sent.add(i)
+            elapsed = time.perf_counter() - started
+            if self.metrics and len(sent) == 1:
+                self.metrics.observe("monet_lines_stream_first_line_seconds", elapsed)
+            if self.metrics and len(sent) == len(req.lines):
+                self.metrics.observe("monet_lines_stream_last_line_seconds", elapsed)
+            return LineAnnotation(
+                id=req.lines[i].id,
+                text=texts[i],
+                source_lang=langs[i],
+                translation=translation,
+                tokens=tokens,
+                expressions=exprs,
+            )
+
+        # No await from here to the waiter counts: claim every missing line or join whoever has it
+        waiting: dict[asyncio.Future, list[tuple[str, str]]] = {}  # -> [(stream key, key in its result)]
+        joined: dict[_Flight | _Session, None] = {}
+        todo: dict[str, int] = {}
+        for key, indexes in where.items():
+            if key in known:
+                continue
+            fast_key = fast_keys[indexes[0]]
+            if flight := self._flights.get(fast_key):  # annotate_lines is already asking for it
+                joined[flight] = None
+                waiting.setdefault(flight.task, []).append((key, fast_key))
+            elif session := self._sessions.get(key):
+                joined[session] = None
+                waiting.setdefault(session.lines[key], []).append((key, key))
+            else:
+                todo[key] = indexes[0]
+        self._count("stream", "hit", sum(len(where[k]) for k in known))
+        self._count("stream", "miss", len(todo))
+        self._count("stream", "shared", len(req.lines) - len(todo) - sum(len(where[k]) for k in known))
+        if todo:
+            session = self._start_session(req, todo, texts, langs, analyses)
+            joined[session] = None
+            for key in todo:
+                waiting.setdefault(session.lines[key], []).append((key, key))
+        for f in joined:
+            f.waiters += 1
+
+        try:
+            try:
+                for key, translation in known.items():
+                    for i in where[key]:
+                        yield line(i, translation)
+                while waiting:
+                    done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                    for future in [f for f in waiting if f in done]:  # in request order
+                        for key, result_key in waiting.pop(future):
+                            result = future.result()
+                            if isinstance(result, dict):  # an annotate_lines call
+                                result = result.get(result_key, {}).get("translation", "").strip()
+                            for i in where[key]:
+                                yield line(i, result)
+            except Exception:
+                if not sent:
+                    raise  # nothing on the wire yet: an ordinary error response
+                log.exception("line stream broke off")
+                for i in range(len(req.lines)):
+                    if i not in sent:
+                        yield line(i, "")
+        finally:
+            for f in joined:
+                self._release(f)
+
     # ---------------------------------------------------------------- public API
 
     async def annotate(self, req: AnnotateRequest) -> Annotation:
@@ -417,17 +626,7 @@ class Annotator:
     ) -> AnnotateLinesResponse:
         chunk_size = max(1, chunk_size or self.lines_per_call)
         tgt = req.target_lang
-        texts = [normalize(line.text) or line.text for line in req.lines]
-        if req.source_lang == SourceLang.auto:
-            overall = detect(" ".join(texts))
-            langs = [detect(t, fallback=overall) for t in texts]
-        else:
-            langs = [Lang(req.source_lang.value)] * len(texts)
-        analyses = [self.analyze(t, lg) for t, lg in zip(texts, langs, strict=True)]
-        keys = [
-            cache_key(PROMPT_VERSION, self.llm.model, "fast", lg, tgt, fold(t)[0])
-            for t, lg in zip(texts, langs, strict=True)
-        ]
+        texts, langs, analyses, keys = self._prepare(req)
 
         outs: list[dict | None] = list(await asyncio.gather(*(self.cache.get(k) for k in keys)))
         misses = [i for i, o in enumerate(outs) if o is None]

@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     llm_deadline_fast_s: float | None = 10.0  # overall per-call deadline; attempts are cancelled after it
     llm_deadline_full_s: float | None = 20.0
     llm_unhealthy_cooldown_s: float = 30.0  # skip a model this long after a 503 / timeout
+    # annotate/lines/stream (the deadline is llm_deadline_fast_s)
+    llm_stream_first_line_s: float = 1.2  # no line by then: start a second attempt
+    llm_stream_stall_s: float = 2.0  # silent this long: ask again for the missing lines, once
+    llm_stream_max_calls: int = Field(4, ge=1)  # model calls per request, everything included
     llm_max_output_tokens_fast: int | None = 2048  # gemini maxOutputTokens (10 lines with expressions ~1k)
     llm_max_output_tokens_full: int | None = 3072
     llm_temperature: float = 0.2

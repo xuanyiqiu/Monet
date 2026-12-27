@@ -1,0 +1,284 @@
+"""One streamed model call for a whole screen, answered line by line, with its own rules for hung calls.
+
+The model writes `number|translation`, one line per input line. Routing (order, cool-downs, deadline) is
+the fast chain's; what differs is that a stream shows it is alive long before it ends, so a second attempt
+starts on silence rather than on total time.
+"""
+
+import asyncio
+import logging
+import re
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
+from dataclasses import dataclass
+
+from monet_api.llm.base import LLMError, LLMProvider, LLMRateLimited, LLMUnavailable, depth_scope
+from monet_api.llm.fallback import FallbackProvider
+
+log = logging.getLogger(__name__)
+
+_ANSWER = re.compile(r"\s*(\d{1,6})\s*[|｜](.*)")
+
+
+class LineParser:
+    """`number|translation` lines out of text cut anywhere. Anything else (blank lines, code fences,
+    chatter) is ignored, and a line counts only once it is complete."""
+
+    def __init__(self) -> None:
+        self._tail = ""
+
+    def feed(self, delta: str) -> list[tuple[int, str]]:
+        *lines, self._tail = (self._tail + delta).split("\n")
+        return [a for line in lines if (a := self._answer(line))]
+
+    def flush(self) -> list[tuple[int, str]]:
+        """The last line, which has no newline. Only for a stream that ended cleanly."""
+        line, self._tail = self._tail, ""
+        return [a] if (a := self._answer(line)) else []
+
+    @staticmethod
+    def _answer(line: str) -> tuple[int, str] | None:
+        if (m := _ANSWER.match(line)) and (text := m.group(2).strip()):
+            return int(m.group(1)), text
+        return None
+
+
+@dataclass(slots=True)
+class Job:
+    """What to ask for a set of line numbers: the streamed (system, user) prompt, and the JSON one for a
+    provider that cannot stream."""
+
+    stream: Callable[[list[int]], tuple[str, str]]
+    whole: Callable[[list[int]], tuple[str, str]]
+
+
+@dataclass(eq=False, slots=True)
+class _Attempt:
+    provider: LLMProvider
+    started: float
+    heard: float  # last time it sent anything
+    task: asyncio.Task | None = None
+    delivered: int = 0
+
+
+class LineStreamer:
+    """Run a `Job` until every line is delivered or the deadline passes. A line is delivered once.
+
+    - No line `first_line_s` after the start: a second attempt, on the same model if it is the first
+      configured or has answered within the cool-down window, else on the next healthy one.
+    - The first attempt to deliver a line wins; the others are cancelled.
+    - Nothing at all for `stall_s` (from the winner, or from both attempts before any line): one more
+      attempt for the missing lines, once.
+    - An error (429, 5xx...) cools the model as usual and moves to the next one.
+    - At most `max_calls` model calls per run.
+    """
+
+    def __init__(
+        self,
+        llm: LLMProvider,
+        *,
+        first_line_s: float = 1.2,
+        stall_s: float = 2.0,
+        deadline_s: float = 10.0,
+        max_calls: int = 4,
+        on_hedge: Callable[[str], None] | None = None,
+    ) -> None:
+        self.llm = llm
+        self.chain = llm if isinstance(llm, FallbackProvider) else None
+        self.first_line_s = first_line_s
+        self.stall_s = stall_s
+        self.deadline_s = deadline_s
+        self.max_calls = max_calls
+        self.on_hedge = on_hedge
+        self._last_ok: dict[str, float] = {}
+
+    # ---------------------------------------------------------------- routing
+
+    def _order(self) -> list[LLMProvider]:
+        return self.chain._order("fast") if self.chain else [self.llm]
+
+    def _first_configured(self) -> LLMProvider:
+        if not self.chain:
+            return self.llm
+        for name in self.chain.orders.get("fast", []):
+            for p in self.chain.providers:
+                if name in (p.model, FallbackProvider.key(p)):
+                    return p
+        return self.chain.providers[0]
+
+    def _ready(self, p: LLMProvider) -> bool:
+        return not self.chain or self.chain._ready(p)
+
+    def _recent(self, p: LLMProvider) -> bool:
+        window = self.chain.unhealthy_cooldown_s if self.chain else 30.0
+        return time.monotonic() - self._last_ok.get(FallbackProvider.key(p), float("-inf")) <= window
+
+    def _cool(self, p: LLMProvider, error: LLMError | None) -> None:
+        if not self.chain:
+            return
+        if isinstance(error, LLMRateLimited):
+            self.chain._cool(p, error.retry_after)
+        elif isinstance(error, LLMUnavailable) or error is None:  # None: hung until the deadline
+            self.chain._cool(p, self.chain.unhealthy_cooldown_s)
+
+    def _repeat_or_next(self, p: LLMProvider, untried: list[LLMProvider]) -> tuple[LLMProvider, str] | None:
+        if self._ready(p) and (p is self._first_configured() or self._recent(p)):
+            return p, "duplicate"
+        if other := next((q for q in untried if self._ready(q)), None):
+            return other, "next"
+        return (p, "duplicate") if self._ready(p) else None
+
+    # ---------------------------------------------------------------- one attempt
+
+    async def _text(self, p: LLMProvider, job: Job, wanted: list[int]) -> AsyncIterator[str]:
+        if hasattr(p, "stream_text"):
+            async with aclosing(p.stream_text(*job.stream(wanted))) as deltas:
+                async for delta in deltas:
+                    yield delta
+            return
+        out = await p.complete_json(*job.whole(wanted))  # everything at once
+        for x in out.get("lines", []):
+            if isinstance(x, dict) and isinstance(x.get("translation"), str):
+                yield f"{x.get('id')}|{' '.join(x['translation'].split())}\n"
+
+    async def _pump(self, a: _Attempt, job: Job, wanted: list[int], events: asyncio.Queue) -> None:
+        parser = LineParser()
+        error: LLMError | None = None
+        try:
+            async with aclosing(self._text(a.provider, job, wanted)) as deltas:
+                async for delta in deltas:
+                    events.put_nowait((a, parser.feed(delta), False, None))
+            events.put_nowait((a, parser.flush(), False, None))
+        except LLMError as e:
+            error = e
+        except Exception as e:  # a provider bug must not leave the run waiting
+            log.exception("stream attempt failed")
+            error = LLMError(type(e).__name__)
+        events.put_nowait((a, [], True, error))
+
+    def _log(self, a: _Attempt, wanted: int) -> None:
+        """One line per attempt, however it ended, like the non-streamed ones."""
+        elapsed = (time.monotonic() - a.started) * 1000
+        outcome = "cancelled" if a.task.cancelled() else "ended"
+        log.info(
+            "llm stream %s/%s %s with %d of %d lines in %.0f ms",
+            a.provider.name,
+            a.provider.model,
+            outcome,
+            a.delivered,
+            wanted,
+            elapsed,
+            extra={"llm_model": a.provider.model, "outcome": outcome, "duration_ms": round(elapsed, 1)},
+        )
+
+    # ---------------------------------------------------------------- the run
+
+    async def run(self, job: Job, numbers: list[int], deliver: Callable[[int, str], Awaitable[None]]) -> None:
+        missing = dict.fromkeys(numbers)  # ordered set
+        order = self._order()
+        untried = list(order)
+        events: asyncio.Queue = asyncio.Queue()
+        running: list[_Attempt] = []
+        calls = 0
+        hedged = retried = got_line = False
+        deadline_s = self.deadline_s
+        if self.chain:
+            deadline_s = self.chain.deadline_by_depth.get("fast") or deadline_s
+
+        def launch(p: LLMProvider) -> None:
+            nonlocal calls
+            calls += 1
+            if p in untried:
+                untried.remove(p)
+            now = time.monotonic()
+            a = _Attempt(p, now, now)
+            with depth_scope("fast"):  # the task keeps this context: output cap
+                a.task = asyncio.create_task(self._pump(a, job, list(missing), events))
+            a.task.add_done_callback(lambda _, a=a, wanted=len(missing): self._log(a, wanted))
+            running.append(a)
+
+        def extra(target: tuple[LLMProvider, str] | None, why: str) -> None:
+            if not target:
+                return
+            provider, kind = target
+            log.info(
+                "stream %s, also trying %s (%s)",
+                why,
+                provider.model,
+                kind,
+                extra={"llm_model": provider.model, "outcome": "hedge", "depth": "fast"},
+            )
+            if self.on_hedge:
+                self.on_hedge(kind)
+            launch(provider)
+
+        start = time.monotonic()
+        launch(untried[0])
+        try:
+            while missing and running:
+                hedge_at = stall_at = float("inf")
+                if calls < self.max_calls:
+                    if not got_line and not hedged:
+                        hedge_at = running[-1].started + self.first_line_s
+                    elif not retried:
+                        stall_at = max(a.heard for a in running) + self.stall_s
+                end_at = start + deadline_s
+                try:
+                    a, lines, ended, error = await asyncio.wait_for(
+                        events.get(), max(0.0, min(hedge_at, stall_at, end_at) - time.monotonic())
+                    )
+                except TimeoutError:
+                    now = time.monotonic()
+                    if now >= end_at:
+                        log.warning("stream deadline of %gs exceeded", deadline_s)
+                        for a in running:
+                            hung = not a.delivered and now - a.started >= deadline_s / 2
+                            if hung and not self._recent(a.provider):
+                                self._cool(a.provider, None)
+                        return
+                    if now >= hedge_at:
+                        hedged = True
+                        extra(self._repeat_or_next(running[-1].provider, untried), "has no first line")
+                    elif now >= stall_at:
+                        retried = True
+                        if got_line:
+                            extra(self._repeat_or_next(running[-1].provider, untried), "stalled")
+                        elif other := next((q for q in untried if self._ready(q)), None):
+                            extra((other, "next"), "is still silent")
+                    continue
+                if a not in running:
+                    continue  # queued before it was cancelled
+                a.heard = time.monotonic()
+                for n, text in lines:
+                    if n not in missing:
+                        continue  # repeated, unknown, or already delivered
+                    del missing[n]
+                    got_line = True
+                    a.delivered += 1
+                    self._last_ok[FallbackProvider.key(a.provider)] = a.heard
+                    for other_attempt in [b for b in running if b is not a]:
+                        running.remove(other_attempt)
+                        other_attempt.task.cancel()
+                    await deliver(n, text)
+                if not ended:
+                    continue
+                running.remove(a)
+                if error is not None:
+                    self._cool(a.provider, error)
+                    log.warning(
+                        "stream %s/%s failed: %s", a.provider.name, a.provider.model, str(error)[:160]
+                    )
+                elif a.delivered:
+                    continue  # lines it left out stay unanswered, as for annotateLines
+                if missing and calls < self.max_calls:
+                    target = next((q for q in untried if self._ready(q)), None)
+                    if target is None and not running and untried:
+                        target = untried[0]  # all cooling: never give up untried
+                    if target is not None:
+                        launch(target)
+        finally:
+            tasks = [a.task for a in running]
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
