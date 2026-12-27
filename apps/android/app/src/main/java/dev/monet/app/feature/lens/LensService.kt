@@ -287,7 +287,7 @@ class LensService : Service() {
      */
     private fun controlZones(): List<SelRect> {
         if (bubbleView?.visibility != View.VISIBLE) return emptyList()
-        val height = host.px(if (expanded) PILL_MAX_HEIGHT else BubbleSlot)
+        val height = if (expanded) pillMaxHeightPx() else host.px(BubbleSlot)
         val zone = SelRect(bubbleParams.x, bubbleParams.y, bubbleParams.x + bubbleParams.width, bubbleParams.y + height)
         return controlRegions() + zone
     }
@@ -374,13 +374,17 @@ class LensService : Service() {
         bubbleParams.x = if (rightSide) bounds.right + host.px(BubbleSlot) - bubbleParams.width else bounds.left
         // An open pill near the bottom edge would hang off the screen: lift it, and put it back after.
         bubbleParams.y = if (value) {
-            pillTop(collapsedY, host.px(PILL_MAX_HEIGHT), displaySize.second - host.systemInsets().bottom)
+            pillTop(collapsedY, pillMaxHeightPx(), displaySize.second - host.systemInsets().bottom)
         } else {
             collapsedY
         }
         bubbleView?.let { host.update(it, bubbleParams) }
         if (started) reading.notifyOwnChange()
     }
+
+    /** How tall the open pill can get; large fonts stack its choices. */
+    private fun pillMaxHeightPx(): Int =
+        (host.px(PILL_MAX_HEIGHT) * maxOf(1f, resources.configuration.fontScale * 0.8f)).toInt()
 
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(
