@@ -180,8 +180,8 @@ internal fun estimateShift(now: FrameProfile, before: FrameProfile, mask: Mask, 
  * old frame shows in the rows around its place, by more than a share of the contrast there; and the
  * same the other way round, so ink that disappeared is seen too. What is left is averaged over
  * blocks about the size of a punctuation mark. On real captures of a Chrome page the worst block of
- * an unchanged band reached 0.063, and the smallest change tried (a full stop swapped for a comma)
- * 0.154. The limit sits between them, nearer to the unchanged ones.
+ * an unchanged band reached 0.077, and the smallest change tried (a full stop swapped for a comma)
+ * 0.155. The limit sits between them, nearer to the unchanged ones.
  */
 internal const val DIFFERENCE_LIMIT = 0.11f
 
