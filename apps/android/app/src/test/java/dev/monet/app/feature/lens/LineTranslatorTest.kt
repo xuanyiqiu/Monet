@@ -398,6 +398,42 @@ class LineTranslatorTest {
         assertEquals(listOf("other"), api.calls.last().texts)
     }
 
+    /** Puts the harness on a server already known to have no stream. */
+    private fun Harness.olderServer() = support.markMissing(lang.server)
+
+    private fun Harness.answer(call: Int) {
+        val c = api.calls[call]
+        c.answer.complete(AnnotateLinesResponse(Lang.EN, c.request.lines.map { translated(it.id, it.text) }))
+        settle()
+    }
+
+    @Test
+    fun `in batches, new active lines go ahead of a queued prefetch`() = run {
+        olderServer()
+        // 4 + 6 active lines fill both slots; the prefetch of 10..15 waits.
+        request(session(lines(0..39), linesPerStep = 10))
+        request(session.next().next())
+        assertEquals(2, api.calls.size)
+        answer(0)
+        assertEquals(lines(20..23), api.calls[2].texts)
+        answer(1)
+        assertEquals(lines(24..29), api.calls[3].texts)
+        assertTrue(api.calls.none { "line10" in it.texts })
+    }
+
+    @Test
+    fun `in batches, a line asked again right after a cancel stays loading`() = run {
+        olderServer()
+        request(session(lines(0..1)))
+        translator.cancelAll()
+        // Before the cancelled coroutine has had a chance to resume.
+        request()
+        assertEquals(ChipText.Loading, chip("line0"))
+        assertEquals(2, api.calls.size)
+        answer(1)
+        assertEquals(text("line0"), chip("line0"))
+    }
+
     @Test
     fun `405 falls back too, and another server is still asked to stream`() = run {
         api.streamStatus = 405
