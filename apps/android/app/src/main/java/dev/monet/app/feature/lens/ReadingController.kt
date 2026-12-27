@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
+import dev.monet.app.BuildConfig
 import dev.monet.app.core.settings.Settings
 import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.feature.lens.capture.CaptureHold
@@ -428,7 +429,8 @@ internal class ReadingController(
                 },
             )
             stats.rows = result.rows
-            if (Log.isLoggable(TAG, Log.DEBUG)) {
+            // The screen's text: never in a build people use.
+            if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
                 mapping.toScreen(result.lines).forEach { Log.d(TAG, "line [${it.left},${it.top} ${it.right},${it.bottom}] ${it.text}") }
             }
             return Analysis(unitsOf(blocksOf(result.lines)))
