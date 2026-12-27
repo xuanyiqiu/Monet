@@ -62,7 +62,7 @@ class OpenAICompatProvider:
                     choice = (json.loads(data).get("choices") or [{}])[0]
                     text = (choice.get("delta") or {}).get("content")
                 except (ValueError, TypeError, AttributeError) as e:
-                    raise LLMError(f"llm unexpected stream event: {data[:300]}") from e
+                    raise LLMError(f"llm unexpected stream event ({len(data)} chars)") from e
                 if text:
                     yield text
                 finished = choice.get("finish_reason") or finished
@@ -86,5 +86,5 @@ class OpenAICompatProvider:
                 raise LLMTruncated(f"{self.name} {self.model} hit the output cap")
             content = choice["message"]["content"]
         except (KeyError, IndexError, ValueError) as e:
-            raise LLMError(f"llm unexpected response: {r.text[:300]}") from e
+            raise LLMError(f"llm unexpected response ({len(r.text)} chars)") from e
         return parse_json_object(content)

@@ -13,7 +13,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 
-from monet_api.llm.base import LLMError, LLMProvider, LLMRateLimited, LLMUnavailable, depth_scope
+from monet_api.llm.base import (
+    LLMError,
+    LLMProvider,
+    LLMRateLimited,
+    LLMUnavailable,
+    depth_scope,
+    describe_error,
+)
 from monet_api.llm.fallback import FallbackProvider
 
 log = logging.getLogger(__name__)
@@ -70,7 +77,10 @@ class LineStreamer:
     - The first attempt to deliver a line wins; the others are cancelled.
     - Nothing at all for `stall_s` (from the winner, or from both attempts before any line): one more
       attempt for the missing lines, once.
-    - An error (429, 5xx...) cools the model as usual and moves to the next one.
+    - An error (429, 5xx...) cools the model as usual and moves to the next one. With no other healthy model
+      left, the same one is asked again for the missing lines, unless it answered 429; when it delivered
+      nothing, only once.
+    - Lines left out of an answer that ended cleanly are asked for once more, and then stay unanswered.
     - At most `max_calls` model calls per run.
     """
 
@@ -153,7 +163,7 @@ class LineStreamer:
         except LLMError as e:
             error = e
         except Exception as e:  # a provider bug must not leave the run waiting
-            log.exception("stream attempt failed")
+            log.error("stream attempt failed: %s", describe_error(e))
             error = LLMError(type(e).__name__)
         events.put_nowait((a, [], True, error))
 
@@ -182,6 +192,7 @@ class LineStreamer:
         running: list[_Attempt] = []
         calls = 0
         hedged = retried = got_line = False
+        asked_again = repeated_in_vain = False
         deadline_s = self.deadline_s
         if self.chain:
             deadline_s = self.chain.deadline_by_depth.get("fast") or deadline_s
@@ -193,7 +204,7 @@ class LineStreamer:
                 untried.remove(p)
             now = time.monotonic()
             a = _Attempt(p, now, now)
-            with depth_scope("fast"):  # the task keeps this context: output cap
+            with depth_scope("stream"):  # the task keeps this context: output cap
                 a.task = asyncio.create_task(self._pump(a, job, list(missing), events))
             a.task.add_done_callback(lambda _, a=a, wanted=len(missing): self._log(a, wanted))
             running.append(a)
@@ -264,19 +275,32 @@ class LineStreamer:
                 if not ended:
                     continue
                 running.remove(a)
-                if error is not None:
-                    self._cool(a.provider, error)
-                    log.warning(
-                        "stream %s/%s failed: %s", a.provider.name, a.provider.model, str(error)[:160]
-                    )
-                elif a.delivered:
-                    continue  # lines it left out stay unanswered, as for annotateLines
-                if missing and calls < self.max_calls:
-                    target = next((q for q in untried if self._ready(q)), None)
-                    if target is None and not running and untried:
+                if error is None:
+                    if missing and not asked_again and not running and calls < self.max_calls:
+                        asked_again = True
+                        healthy = [q for q in order if self._ready(q)]
+                        same = a.provider if a.provider in healthy else None
+                        other = next((q for q in healthy if q is not a.provider), None)
+                        # it answered something: ask it again; nothing at all: rather ask another
+                        if target := (same or other) if a.delivered else (other or same):
+                            launch(target)
+                    continue
+                self._cool(a.provider, error)
+                log.warning("stream %s/%s failed: %s", a.provider.name, a.provider.model, str(error)[:160])
+                if not missing or calls >= self.max_calls:
+                    continue
+                target = next((q for q in untried if self._ready(q)), None)
+                if target is None and not running:
+                    target = next((q for q in order if q is not a.provider and self._ready(q)), None)
+                    # the one that just failed: again after progress, else once
+                    again = a.delivered or not repeated_in_vain
+                    if target is None and again and not isinstance(error, LLMRateLimited):
+                        repeated_in_vain = repeated_in_vain or not a.delivered
+                        target = a.provider
+                    if target is None and untried:
                         target = untried[0]  # all cooling: never give up untried
-                    if target is not None:
-                        launch(target)
+                if target is not None:
+                    launch(target)
         finally:
             tasks = [a.task for a in running]
             for t in tasks:

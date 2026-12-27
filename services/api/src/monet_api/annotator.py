@@ -21,7 +21,7 @@ from collections.abc import AsyncGenerator, Coroutine
 from dataclasses import dataclass
 
 from monet_api.cache import Cache, cache_key
-from monet_api.llm.base import LLMError, LLMProvider, depth_scope
+from monet_api.llm.base import LLMError, LLMProvider, depth_scope, describe_error
 from monet_api.llm.prompts import (
     PROMPT_VERSION,
     STREAM_PROMPT_VERSION,
@@ -57,6 +57,7 @@ from monet_api.schemas import (
 )
 
 log = logging.getLogger(__name__)
+CACHE_TIMEOUT_S = 0.3  # past this a read counts as a miss and a write is dropped
 
 DEGRADED_NOTE = {
     Lang.zh: "翻译服务暂时不可用，目前只显示词典结果。",
@@ -174,6 +175,7 @@ class Annotator:
         self._flights: dict[str, _Flight] = {}  # by cache key; empty when nothing is being translated
         self._sessions: dict[str, _Session] = {}  # the same for streamed lines
         self.streamer = streamer or LineStreamer(llm)
+        self._writes: set[asyncio.Task] = set()  # cache writes under way; held so they are not collected
 
     # ---------------------------------------------------------------- analysis (deterministic)
 
@@ -199,6 +201,26 @@ class Annotator:
         return [{"text": m.text, **m.entry.facts()} for m in a.matches]
 
     # ---------------------------------------------------------------- LLM with cache
+
+    async def _cached(self, key: str) -> dict | None:
+        try:
+            return await asyncio.wait_for(self.cache.get(key), CACHE_TIMEOUT_S)
+        except Exception as e:  # the cache must never hold up or break a request
+            log.warning("cache read failed: %s", type(e).__name__)
+            return None
+
+    def _store(self, key: str, value: dict) -> None:
+        """Write without making anyone wait."""
+
+        async def write() -> None:
+            try:
+                await asyncio.wait_for(self.cache.set(key, value), CACHE_TIMEOUT_S)
+            except Exception as e:
+                log.warning("cache write failed: %s", type(e).__name__)
+
+        task = asyncio.create_task(write())
+        self._writes.add(task)
+        task.add_done_callback(self._writes.discard)
 
     def _count(self, depth: str, result: str, n: int = 1) -> None:
         if self.metrics and n:
@@ -242,12 +264,12 @@ class Annotator:
             log.warning("llm failed: %s", e)
             return {}
         if isinstance(out.get("translation"), str):
-            await self.cache.set(key, out)
+            self._store(key, out)
         return {key: out}
 
     async def _call(self, key: str, system: str, payload: str) -> tuple[dict | None, bool]:
         """Returns (model output or None if failed, cached?)."""
-        if (hit := await self.cache.get(key)) is not None:
+        if (hit := await self._cached(key)) is not None:
             self._count("full", "hit")
             return hit, True
         if flight := self._flights.get(key):
@@ -446,11 +468,11 @@ class Annotator:
         async def deliver(n: int, translation: str) -> None:
             key = by_number[n][0]
             session.lines[key].set_result(translation)
-            await self.cache.set(key, {"translation": translation})
+            self._store(key, {"translation": translation})
 
         def landed(task: asyncio.Task) -> None:
             if not task.cancelled() and (error := task.exception()):
-                log.error("line stream failed", exc_info=error)
+                log.error("line stream failed: %s", describe_error(error))
             for future in session.lines.values():
                 if not future.done():
                     future.set_result("")
@@ -475,7 +497,8 @@ class Annotator:
             where.setdefault(key, []).append(i)
 
         async def cached(key: str) -> str | None:
-            hit = await self.cache.get(fast_keys[where[key][0]]) or await self.cache.get(key)
+            fast, own = await asyncio.gather(self._cached(fast_keys[where[key][0]]), self._cached(key))
+            hit = fast or own
             return (hit["translation"].strip() or None) if hit else None
 
         found = await asyncio.gather(*(cached(k) for k in where))
@@ -540,10 +563,10 @@ class Annotator:
                                 result = result.get(result_key, {}).get("translation", "").strip()
                             for i in where[key]:
                                 yield line(i, result)
-            except Exception:
+            except Exception as e:
                 if not sent:
                     raise  # nothing on the wire yet: an ordinary error response
-                log.exception("line stream broke off")
+                log.error("line stream broke off: %s", describe_error(e))
                 for i in range(len(req.lines)):
                     if i not in sent:
                         yield line(i, "")
@@ -628,7 +651,7 @@ class Annotator:
         tgt = req.target_lang
         texts, langs, analyses, keys = self._prepare(req)
 
-        outs: list[dict | None] = list(await asyncio.gather(*(self.cache.get(k) for k in keys)))
+        outs: list[dict | None] = list(await asyncio.gather(*(self._cached(k) for k in keys)))
         misses = [i for i, o in enumerate(outs) if o is None]
         self._count("fast", "hit", len(outs) - len(misses))
         first: dict[str, int] = {}  # one line stands for all that share its key
@@ -666,7 +689,8 @@ class Annotator:
                 got = by_id.get(str(i))
                 if got and isinstance(got.get("translation"), str):
                     good[keys[i]] = got
-            await asyncio.gather(*(self.cache.set(k, v) for k, v in good.items()))
+            for k, v in good.items():
+                self._store(k, v)
             return good
 
         async def run_chunk(chunk: list[int]) -> None:
@@ -674,7 +698,7 @@ class Annotator:
             # held while waiting, and only now are the lines claimed: a queued chunk blocks nobody else
             async with gate:
                 if queued:  # someone else may have translated these meanwhile
-                    found = await asyncio.gather(*(self.cache.get(keys[i]) for i in chunk))
+                    found = await asyncio.gather(*(self._cached(keys[i]) for i in chunk))
                     hits = {keys[i]: o for i, o in zip(chunk, found, strict=True) if o is not None}
                     answers.update(hits)
                     self._count("fast", "hit", len(hits))

@@ -7,6 +7,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from monet_api.llm.base import describe_error
+
 log = logging.getLogger(__name__)
 PROBLEM = "application/problem+json"
 
@@ -49,5 +51,5 @@ def install(app: FastAPI, *, expose_errors: bool) -> None:
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):
-        log.exception("unhandled error on %s", request.url.path)
+        log.error("unhandled error on %s: %s", request.url.path, describe_error(exc))
         return _resp(500, "Internal error", repr(exc) if expose_errors else None, request)

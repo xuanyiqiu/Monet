@@ -67,7 +67,7 @@ class GeminiProvider:
                     parts = cand.get("content", {}).get("parts", [])
                     text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
                 except (ValueError, TypeError, AttributeError) as e:
-                    raise LLMError(f"gemini unexpected stream event: {data[:300]}") from e
+                    raise LLMError(f"gemini unexpected stream event ({len(data)} chars)") from e
                 if text:
                     yield text
                 finished = cand.get("finishReason") or finished
@@ -94,5 +94,5 @@ class GeminiProvider:
                 raise LLMTruncated(f"gemini {self.model} hit the output cap")
             parts = cand["content"]["parts"]
         except (KeyError, IndexError, ValueError) as e:
-            raise LLMError(f"gemini unexpected response: {r.text[:300]}") from e
+            raise LLMError(f"gemini unexpected response ({len(r.text)} chars)") from e
         return parse_json_object("".join(p.get("text", "") for p in parts))

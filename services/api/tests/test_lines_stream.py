@@ -134,13 +134,15 @@ async def test_repeated_unknown_missing_and_unordered_numbers(make):
         async def stream_text(self, system, user):
             lines = json.loads(user)["lines"]
             self.asked.append(lines)
+            if self.calls > 1:
+                return  # asked again for the line it left out, and leaves it out again
             a, b, c = (n for n, *_ in lines)
             yield f"{c}|C\n5|unknown\n{a}|A\n{a}|again\n"
 
     llm = Messy()
     a = make(llm)
     assert sorted(await collect(a, req("甲", "乙", "丙"))) == [("l0", "A"), ("l1", ""), ("l2", "C")]
-    assert llm.calls == 1 and idle(a)
+    assert llm.calls == 2 and llm.texts(1) == ["乙"] and idle(a)
 
 
 async def test_screen_text_cannot_answer_for_another_line(make):

@@ -50,6 +50,9 @@ One model call translates a whole screen and each line is sent as soon as it is 
 | `LLM_STREAM_STALL_S` | 2.0 | silent this long after that: one more attempt, for the missing lines only |
 | `LLM_STREAM_MAX_CALLS` | 4 | model calls per request, including failovers after 429 / 5xx |
 | `LLM_DEADLINE_FAST_S` | 10 | whole request; lines still missing come with an empty translation |
+| `LLM_MAX_OUTPUT_TOKENS_STREAM` | 8192 | output cap of one streamed call |
+
+Lines a clean answer left out are asked for once more. After an error with no other healthy model left, the same one is asked again for the missing lines (not after a 429). Cache reads and writes are bounded, so a slow Redis costs a miss rather than a hung request.
 
 Its expressions come from the dictionaries only. Metrics: `monet_lines_stream_first_line_seconds`, `monet_lines_stream_last_line_seconds`.
 

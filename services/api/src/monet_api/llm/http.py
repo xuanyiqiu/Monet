@@ -1,6 +1,7 @@
 """POST helper for LLM providers: classifies failures (429 rate limited, 5xx/timeout unavailable)."""
 
 import asyncio
+import json as jsonlib
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -11,6 +12,7 @@ from monet_api.llm.base import LLMError, LLMRateLimited, LLMUnavailable
 
 log = logging.getLogger(__name__)
 RETRY_STATUS = {408, 500, 502, 503, 504}
+_ERROR_CODE = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 _RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"')
 
 
@@ -47,9 +49,9 @@ async def post_with_retry(
             if transport_left > 0:
                 transport_left -= 1
                 continue
-            raise LLMUnavailable(f"{label} {type(e).__name__}: {e}".rstrip(": "), "connection") from e
+            raise LLMUnavailable(f"{label} {type(e).__name__}", "connection") from e
         except httpx.HTTPError as e:
-            raise LLMUnavailable(f"{label} {type(e).__name__}: {e}".rstrip(": "), "connection") from e
+            raise LLMUnavailable(f"{label} {type(e).__name__}", "connection") from e
         if r.status_code == 200:
             return r
         error = status_error(r.status_code, r.text, r.headers.get("retry-after"), label)
@@ -62,7 +64,8 @@ async def post_with_retry(
 
 def status_error(status: int, body: str, retry_after: str | None, label: str) -> LLMError:
     """The LLMError for a failed status: rate limited, unavailable (worth another model) or plain."""
-    message = f"{label} HTTP {status}: {body[:300]}"
+    # the body is read for its code only: an error reply may quote the request, which is user text
+    message = f"{label} HTTP {status}{_error_code(body)}"
     if status == 429:
         wait = retry_after or (m.group(1) if (m := _RETRY_DELAY.search(body)) else None)
         try:
@@ -73,6 +76,16 @@ def status_error(status: int, body: str, retry_after: str | None, label: str) ->
     if status not in RETRY_STATUS:
         return LLMError(message)
     return LLMUnavailable(message, str(status))
+
+
+def _error_code(body: str) -> str:
+    """ " RESOURCE_EXHAUSTED" and the like out of an error reply, or "" when it has no plain code."""
+    try:
+        error = jsonlib.loads(body)["error"]
+        code = error.get("status") or error.get("code") or error.get("type")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return ""
+    return f" {code}" if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else ""
 
 
 async def stream_sse(
@@ -96,4 +109,4 @@ async def stream_sse(
     except httpx.TimeoutException as e:
         raise LLMUnavailable(f"{label} timeout: {type(e).__name__}", "timeout") from e
     except httpx.HTTPError as e:
-        raise LLMUnavailable(f"{label} {type(e).__name__}: {e}".rstrip(": "), "connection") from e
+        raise LLMUnavailable(f"{label} {type(e).__name__}", "connection") from e
