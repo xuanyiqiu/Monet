@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     llm_stream_first_line_s: float = 1.2  # no line by then: start a second attempt
     llm_stream_stall_s: float = 2.0  # silent this long: ask again for the missing lines, once
     llm_stream_max_calls: int = Field(4, ge=1)  # model calls per request, everything included
+    llm_stream_gloss_s: float = 12.0  # word meanings: this long after the last translation, then give up
     # a streamed screen: up to 50 units of up to 500 characters, so far more than a fast call
     llm_max_output_tokens_stream: int | None = 8192
     llm_max_output_tokens_fast: int | None = 2048  # gemini maxOutputTokens (10 lines with expressions ~1k)
