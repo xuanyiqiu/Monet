@@ -1,5 +1,8 @@
 package dev.monet.app.feature.lens.capture
 
+import dev.monet.app.core.network.Lang
+import dev.monet.app.core.network.SourceLang
+
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -117,6 +120,28 @@ class ScreenReader {
  */
 fun closedBlocks(blocks: List<TextBlock>, cutY: Int): List<TextBlock> =
     blocks.takeWhile { b -> b.bottom + WRAPPED_GAP_FACTOR * b.lines.last().height < cutY }
+
+/**
+ * Where the band starts when only the units of the first strip are known, or null to wait for the
+ * rest of the screen: there must be enough unread units to fill the step (so the card does not
+ * change when more arrive), and the first must not look like interface. That is asked whatever
+ * script the page seems to be in, because a strip holding only a toolbar and a popup says little
+ * about the page. [knownTexts] is all the text read so far, shown or not.
+ */
+fun firstStripStart(
+    units: List<ReadingUnit>,
+    knownTexts: List<String>,
+    history: ReadHistory,
+    linesPerStep: Int,
+    target: Lang,
+    source: SourceLang,
+): Int? {
+    val skip = interfaceUnitIds(units, target, source, page = dominantScript(knownTexts, source))
+    val index = reanchorIndex(units, history, skip)
+    if (units.size - index < linesPerStep) return null
+    val otherScript = if (target == Lang.ZH) Script.LATIN else Script.HAN
+    return index.takeUnless { isInterfaceText(units[index].text, otherScript, target) }
+}
 
 /** [shown] unchanged, followed by the units of [all] that are not among them, with ids carrying on. */
 fun appendUnits(shown: List<ReadingUnit>, all: List<ReadingUnit>): List<ReadingUnit> {

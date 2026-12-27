@@ -5,11 +5,37 @@ private val WWW = Regex("""(?i)^\s*www\.[a-z0-9-]\S*\s*$""")
 private val IP_PORT = Regex("""^\s*\d{1,3}(\.\d{1,3}){3}(:\d+)?(/\S*)?\s*$""")
 private val DOMAIN = Regex("""(?i)^\s*[a-z0-9_-]+(\.[a-z0-9_-]+)*\.[a-z]{2,10}(:\d+)?(/\S*)?\s*$""")
 
-/** Whole-line text that reads as a web address, not one embedded in prose (scheme, www., IP:port or a bare domain with a TLD, optionally with a path). */
+private val LOCALHOST = Regex("""(?i)^localhost(:\d{1,5}(/\S*)?|/\S*)$""")
+
+/** Labels a browser prints before the address. */
+private val SECURITY_LABEL = Regex("""(?i)^\s*(not secure|不安全)\s+""")
+
+/** Toolbar icons that OCR glues to the end of an address without a space. */
+private const val TRAILING_ICONS = "+⋮︙⁝|·•☆★↻⟳×"
+
+/**
+ * Whole-line text that reads as a web address, not one embedded in prose (scheme, www., localhost, IP:port or a bare domain with a
+ * TLD, optionally with a path). OCR reads the icons around an address bar as short extra tokens (a lock, "+", a tab count, "⋮");
+ * up to those, the line must be the address and nothing else.
+ */
 fun looksLikeUrl(text: String): Boolean {
-    val t = text.trim()
-    if (t.isEmpty()) return false
-    return SCHEME.matches(t) || WWW.matches(t) || IP_PORT.matches(t) || DOMAIN.matches(t)
+    val tokens = text.replace(SECURITY_LABEL, "").split(' ', '\t', '\n').filter { it.isNotEmpty() }
+    val first = tokens.indexOfFirst { !isIconNoise(it) }
+    val last = tokens.indexOfLast { !isIconNoise(it) }
+    if (first < 0 || first != last) return false
+    val address = tokens[first].trimStart { !it.isLetterOrDigit() }.trimEnd { it in TRAILING_ICONS }
+    if (!SCHEME.matches(address) && !WWW.matches(address) && !IP_PORT.matches(address) && !LOCALHOST.matches(address) && !DOMAIN.matches(address)) {
+        return false
+    }
+    // A lone Chinese character may be a misread icon, but also a word ("用 Node.js"): then only an unmistakable address counts.
+    val besideCjk = tokens.any { token -> token.any { isCjk(it) && it.isLetter() } }
+    return !besideCjk || '/' in address || ':' in address || address.startsWith("www.", ignoreCase = true)
+}
+
+/** A token short enough to be an icon read as text: symbols only, a single letter or digit, or a tab count. */
+private fun isIconNoise(token: String): Boolean {
+    val alphanumerics = token.count { it.isLetterOrDigit() }
+    return alphanumerics == 0 || (alphanumerics == 1 && token.length <= 3) || (token.length <= 3 && token.all { it.isDigit() })
 }
 
 /** Max length of an English label that still counts as toolbar chrome inside the top band. */

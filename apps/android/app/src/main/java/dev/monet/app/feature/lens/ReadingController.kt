@@ -36,8 +36,10 @@ import dev.monet.app.feature.lens.capture.buildReadingUnits
 import dev.monet.app.feature.lens.capture.cardAlpha
 import dev.monet.app.feature.lens.capture.cardAtTop
 import dev.monet.app.feature.lens.capture.excludeRegions
+import dev.monet.app.feature.lens.capture.firstStripStart
 import dev.monet.app.feature.lens.capture.dropChrome
 import dev.monet.app.feature.lens.capture.groupIntoBlocks
+import dev.monet.app.feature.lens.capture.interfaceUnitIds
 import dev.monet.app.feature.lens.capture.isReadable
 import dev.monet.app.feature.lens.capture.reanchorIndex
 import dev.monet.app.ui.theme.Spacing
@@ -252,7 +254,7 @@ internal class ReadingController(
                     analyse(cap, regions, contentTop, navBar, topBand, stats) { units ->
                         withContext(Dispatchers.Main.immediate) {
                             markPrevious()
-                            shownEarly = show(units, fresh, complete = false)
+                            shownEarly = show(units.first, fresh, complete = false, knownTexts = units.second)
                             if (shownEarly) stats.shown()
                         }
                     }
@@ -294,14 +296,25 @@ internal class ReadingController(
     }
 
     /**
-     * Puts a freshly read page on screen. With [complete] false these are only the units at the top;
-     * they are shown only when they fill the step, so nothing on the card changes when the rest
-     * arrives. Returns whether they were shown.
+     * Puts a freshly read page on screen. With [complete] false these are only the units at the top,
+     * shown only when the band can safely start on them (see [firstStripStart], which also takes
+     * [knownTexts]). Returns whether they were shown.
      */
-    private suspend fun show(units: List<ReadingUnit>, fresh: Boolean, complete: Boolean): Boolean {
+    private suspend fun show(
+        units: List<ReadingUnit>,
+        fresh: Boolean,
+        complete: Boolean,
+        knownTexts: List<String> = emptyList(),
+    ): Boolean {
         val settings = host.container.settingsRepository.settings.first()
-        val index = if (fresh) 0 else reanchorIndex(units, history)
-        if (!complete && units.size - index < settings.linesPerStep) return false
+        val target = settings.targetLang
+        val source = settings.sourceLang
+        // A fresh pass has an empty history, so it starts on the first unit that is not interface text.
+        val index = if (complete) {
+            reanchorIndex(units, history, interfaceUnitIds(units, target, source))
+        } else {
+            firstStripStart(units, knownTexts, history, settings.linesPerStep, target, source) ?: return false
+        }
         lang = settings.targetLang to settings.sourceLang
         requestedAlpha = (readScrimAlpha(settings.overlayOpacity) + 0.05f).coerceAtMost(0.95f)
         partial = !complete
@@ -342,7 +355,7 @@ internal class ReadingController(
         navBar: Int,
         topBand: Int,
         stats: ReadStats,
-        onTopUnits: suspend (List<ReadingUnit>) -> Unit,
+        onTopUnits: suspend (Pair<List<ReadingUnit>, List<String>>) -> Unit,
     ): Analysis? {
         val frame = awaitFrame(cap) ?: return null
         try {
@@ -370,8 +383,10 @@ internal class ReadingController(
                 },
                 onFirstStrip = { lines, cut ->
                     stats.mode = "full"
-                    val units = unitsOf(closedBlocks(blocksOf(lines), (cut * mapping.scaleY).toInt()))
-                    if (units.isNotEmpty()) onTopUnits(units)
+                    val blocks = blocksOf(lines)
+                    val units = unitsOf(closedBlocks(blocks, (cut * mapping.scaleY).toInt()))
+                    // Held-back blocks are not shown yet, but they count towards what script the page is in.
+                    if (units.isNotEmpty()) onTopUnits(units to blocks.map { it.text })
                 },
             )
             stats.mode = if (result.dy == null) "full" else "reuse"

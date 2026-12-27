@@ -1,5 +1,7 @@
 package dev.monet.app.feature.lens.capture
 
+import dev.monet.app.core.network.Lang
+import dev.monet.app.core.network.SourceLang
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -359,6 +361,48 @@ class ScreenReaderTest {
         // The first block may go on below the cut; the one after it in reading order waits with it.
         assertTrue(closedBlocks(groupIntoBlocks(lines, SCREEN_W), 820).isEmpty())
         assertEquals(2, closedBlocks(groupIntoBlocks(lines, SCREEN_W), 900).size)
+    }
+
+    // ---- Where the band may start before the whole screen is read ------------------------------
+
+    private fun units(vararg texts: String) =
+        texts.mapIndexed { i, text -> ReadingUnit("u$i", text, SelRect(0, i * 100, 600, i * 100 + 40), 1) }
+
+    private val sentence = "他这样做简直是画蛇添足，大家都笑了。"
+
+    private fun start(units: List<ReadingUnit>, history: ReadHistory = ReadHistory(), lines: Int = 1, known: List<String> = units.map { it.text }) =
+        firstStripStart(units, known, history, lines, Lang.EN, SourceLang.AUTO)
+
+    @Test
+    fun `a first strip with only interface text is not shown`() {
+        // A toolbar and a popup: read alone, the page would seem to be in English.
+        val strip = units("Settings", "Save password", "Not now")
+        assertNull(start(strip))
+        assertNull(start(strip, lines = 2))
+        // On a page known to be Chinese they are all interface, so there is no unit to skip to.
+        assertNull(start(strip, known = strip.map { it.text } + List(4) { sentence }))
+    }
+
+    @Test
+    fun `the band starts on content in the first strip, past the interface above it`() {
+        val strip = units("Settings", sentence, sentence + "真的", "Not now")
+        assertEquals(1, start(strip))
+        assertEquals(1, start(strip, lines = 2))
+    }
+
+    @Test
+    fun `a popup that outweighs the content of the first strip makes it wait`() {
+        val strip = units("Save password for this site", "Never for this site", "Not now thanks", "标题")
+        assertNull(start(strip))
+    }
+
+    @Test
+    fun `a first strip with too few unread units is not shown`() {
+        val strip = units(sentence, sentence + "真的")
+        val history = ReadHistory().apply { mark(strip) }
+        assertNull(start(strip, history))
+        assertNull(start(strip, lines = 3))
+        assertNull(start(units(), lines = 1))
     }
 
     @Test

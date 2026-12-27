@@ -44,8 +44,13 @@ sealed interface ReusePlan {
 
 /** Which bins of which rows the Lens's own controls cover. */
 internal class Mask(private val regions: List<SelRect>, private val bins: Int) {
-    fun covers(row: Int, bin: Int): Boolean = regions.any {
-        row >= it.top && row < it.bottom && bin * BIN_WIDTH < it.right && (bin + 1) * BIN_WIDTH > it.left && bin < bins
+    // An indexed loop: this runs millions of times while searching for the shift.
+    fun covers(row: Int, bin: Int): Boolean {
+        for (i in regions.indices) {
+            val r = regions[i]
+            if (row >= r.top && row < r.bottom && bin * BIN_WIDTH < r.right && (bin + 1) * BIN_WIDTH > r.left && bin < bins) return true
+        }
+        return false
     }
 }
 
