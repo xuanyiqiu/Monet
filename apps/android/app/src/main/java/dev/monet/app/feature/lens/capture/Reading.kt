@@ -113,9 +113,12 @@ class ReadHistory(private val capacity: Int = 400) {
     }
 }
 
-/** Where the band starts after a re-read: the first unit not read yet (the end when all were read). */
-fun reanchorIndex(units: List<ReadingUnit>, history: ReadHistory): Int {
-    val index = units.indexOfFirst { it !in history }
+/**
+ * Where the band starts: the first unit not read yet (the end when all were read), passing over the ids in [skip]
+ * (see [interfaceUnitIds]). Skipped units stay in the session, so Previous still reaches them.
+ */
+fun reanchorIndex(units: List<ReadingUnit>, history: ReadHistory, skip: Set<String> = emptySet()): Int {
+    val index = units.indexOfFirst { it.id !in skip && it !in history }
     return if (index < 0) units.size else index
 }
 

@@ -30,6 +30,7 @@ import dev.monet.app.feature.lens.capture.cardAtTop
 import dev.monet.app.feature.lens.capture.excludeRegions
 import dev.monet.app.feature.lens.capture.dropChrome
 import dev.monet.app.feature.lens.capture.groupIntoBlocks
+import dev.monet.app.feature.lens.capture.interfaceUnitIds
 import dev.monet.app.feature.lens.capture.isReadable
 import dev.monet.app.feature.lens.capture.reanchorIndex
 import dev.monet.app.ui.theme.Spacing
@@ -223,7 +224,8 @@ internal class ReadingController(
                 val settings = host.container.settingsRepository.settings.first()
                 lang = settings.targetLang to settings.sourceLang
                 requestedAlpha = (readScrimAlpha(settings.overlayOpacity) + 0.05f).coerceAtMost(0.95f)
-                val index = if (fresh) 0 else reanchorIndex(units, history)
+                // A fresh pass has an empty history, so it starts on the first unit that is not interface text.
+                val index = reanchorIndex(units, history, interfaceUnitIds(units, settings.targetLang, settings.sourceLang))
                 ui = ReadingUiState(
                     session = ReadingSession(units, settings.linesPerStep, index),
                     translations = emptyMap(),
