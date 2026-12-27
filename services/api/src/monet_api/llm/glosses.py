@@ -1,0 +1,44 @@
+"""Word meanings out of the model's `word=meaning;...` rows, kept with their words rather than their
+positions, so that they can be fitted to whatever tokens a text has."""
+
+import re
+from difflib import SequenceMatcher
+
+from monet_api.nlp.text import fold
+
+MAX_MEANING = 60
+_PAIRS = re.compile(r"[;；]")
+_EQUALS = re.compile(r"[=＝]")
+_WRAPPING = " \t\r`*\"'“”‘’"
+
+
+def _same(word: str) -> str:
+    return fold(word)[0].lower()
+
+
+def parse_row(row: str) -> list[tuple[str, str]]:
+    """(word, meaning) pairs of one row. A piece with no `=` is the rest of a meaning that had a `;`."""
+    pairs: list[list[str]] = []
+    for piece in _PAIRS.split(row):
+        parts = _EQUALS.split(piece, maxsplit=1)
+        if len(parts) == 2:
+            pairs.append([parts[0].strip(_WRAPPING), parts[1]])
+        elif pairs and piece.strip():
+            pairs[-1][1] += f";{piece}"
+    return [(w, m) for w, raw in pairs if w and (m := raw.strip(_WRAPPING)[:MAX_MEANING].rstrip())]
+
+
+def fit(words: list[str], pairs: list) -> list[str | None]:
+    """The meaning of each of `words`, or None. Both are matched by text and in order, so a word that is
+    missing, extra or written otherwise costs its own meaning and moves no other."""
+    out: list[str | None] = [None] * len(words)
+    matcher = SequenceMatcher(None, [_same(w) for w in words], [_same(w) for w, _ in pairs], autojunk=False)
+    for i, j, size in matcher.get_matching_blocks():
+        for k in range(size):
+            out[i + k] = pairs[j + k][1]
+    return out
+
+
+def worth_keeping(meanings: list[str | None]) -> bool:
+    """Enough of a line to be cached: at least half of its words."""
+    return 2 * sum(m is not None for m in meanings) >= len(meanings) > 0

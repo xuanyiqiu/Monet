@@ -4,6 +4,7 @@ import json
 from collections.abc import AsyncIterator
 
 from monet_api.llm.base import LLMError
+from monet_api.llm.prompts import SYSTEM_GLOSS
 
 
 class FakeProvider:
@@ -19,8 +20,13 @@ class FakeProvider:
         if self.fail:
             raise LLMError("fake provider configured to fail")
         p = json.loads(user)
-        for number, text, *_ in p["lines"]:
-            yield f"{number}|[{p['target_lang']}] {text}\n"
+        if system != SYSTEM_GLOSS:
+            for number, text, *_ in p["lines"]:
+                yield f"{number}|[{p['target_lang']}] {text}\n"
+            if "words" in p:
+                yield "==\n"
+        for number, words in p.get("words", []):
+            yield f"{number}|{';'.join(f'{w}=<{w}>' for w in words)}\n"
 
     async def complete_json(self, system: str, user: str) -> dict:
         self.calls += 1

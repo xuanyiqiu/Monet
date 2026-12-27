@@ -18,6 +18,7 @@ from monet_api.schemas import (
     Annotation,
     FeedbackRequest,
     Health,
+    LineGlosses,
     LineStreamEvent,
     Me,
 )
@@ -68,8 +69,11 @@ async def annotate_lines_stream(
 ) -> NDJSONResponse:
     async def events() -> AsyncGenerator[str, None]:
         async with aclosing(a.stream_lines(body)) as lines:
-            async for line in lines:
-                yield LineStreamEvent(type="line", line=line).model_dump_json()
+            async for item in lines:
+                if isinstance(item, LineGlosses):
+                    yield LineStreamEvent(type="glosses", glosses=item).model_dump_json(exclude={"line"})
+                else:
+                    yield LineStreamEvent(type="line", line=item).model_dump_json(exclude={"glosses"})
         yield LineStreamEvent(type="done").model_dump_json(exclude_none=True)
 
     return NDJSONResponse(events())

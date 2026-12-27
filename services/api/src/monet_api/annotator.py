@@ -10,6 +10,9 @@ wait for that call instead of making another (see `_Flight`).
 `stream_lines` translates a whole screen in one streamed call and yields lines as they are ready. Its
 answers have no model expressions, so they are cached and shared apart from `annotate_lines`; it reuses
 that method's answers and calls, not the other way round.
+
+It can also explain each line's words (`glosses`). Those are written by the same call after all the
+translations, cached under a key of their own and shared line by line like the translations.
 """
 
 import asyncio
@@ -22,18 +25,23 @@ from dataclasses import dataclass
 
 from monet_api.cache import Cache, cache_key
 from monet_api.llm.base import LLMError, LLMProvider, depth_scope, describe_error
+from monet_api.llm.glosses import fit, parse_row, worth_keeping
 from monet_api.llm.prompts import (
+    GLOSS_PROMPT_VERSION,
     PROMPT_VERSION,
     STREAM_PROMPT_VERSION,
     SYSTEM_FULL,
+    SYSTEM_GLOSS,
     SYSTEM_LINES,
     SYSTEM_STREAM,
+    SYSTEM_STREAM_GLOSS,
     full_payload,
     lang_name,
     lines_payload,
     stream_payload,
+    stream_payload_words,
 )
-from monet_api.llm.streaming import Job, LineStreamer
+from monet_api.llm.streaming import Glosses, Job, LineStreamer
 from monet_api.nlp.langdetect import detect
 from monet_api.nlp.lexicon import Lexicon, Match, is_quantity
 from monet_api.nlp.phonetics import char_pinyin, join_range
@@ -51,6 +59,7 @@ from monet_api.schemas import (
     ExpressionSource,
     Lang,
     LineAnnotation,
+    LineGlosses,
     SourceLang,
     Token,
     TokenKind,
@@ -65,6 +74,8 @@ DEGRADED_NOTE = {
     Lang.en: "Translation is temporarily unavailable; showing dictionary results only.",
 }
 _GLOSSED = (TokenKind.word, TokenKind.number)
+# about 8 output tokens a word: more would not fit the output cap or the time the meanings get
+MAX_GLOSSED_WORDS = 600
 
 
 class EmptyTextError(ValueError):
@@ -95,15 +106,14 @@ class _Flight:
 @dataclass(eq=False)
 class _Session:
     """A streamed call under way, shared line by line: `lines` holds each translation ("" if it failed)
-    as soon as it is known. Cancelled, like a `_Flight`, when nobody waits for any of its lines."""
+    as soon as it is known. `glosses` holds in the same way the (word, meaning) pairs of the lines whose
+    words it explains (None if it could not). Cancelled, like a `_Flight`, when nobody waits for any of its
+    lines."""
 
     lines: dict[str, asyncio.Future[str]]
+    glosses: dict[str, asyncio.Future[list | None]]
     task: asyncio.Task | None = None
     waiters: int = 0
-
-    @property
-    def keys(self) -> list[str]:
-        return list(self.lines)
 
 
 @dataclass(slots=True)
@@ -174,6 +184,7 @@ class Annotator:
         self.metrics = metrics
         self._flights: dict[str, _Flight] = {}  # by cache key; empty when nothing is being translated
         self._sessions: dict[str, _Session] = {}  # the same for streamed lines
+        self._gloss_sessions: dict[str, _Session] = {}  # and for their word meanings, by the same key
         self.streamer = streamer or LineStreamer(llm)
         self._writes: set[asyncio.Task] = set()  # cache writes under way; held so they are not collected
 
@@ -233,10 +244,14 @@ class Annotator:
         return flight
 
     def _land(self, flight: _Flight | _Session) -> None:
-        table = self._sessions if isinstance(flight, _Session) else self._flights
-        for key in flight.keys:
-            if table.get(key) is flight:
-                del table[key]
+        if isinstance(flight, _Session):
+            tables = [(self._sessions, flight.lines), (self._gloss_sessions, flight.glosses)]
+        else:
+            tables = [(self._flights, flight.keys)]
+        for table, keys in tables:
+            for key in keys:
+                if table.get(key) is flight:
+                    del table[key]
 
     def _release(self, flight: _Flight | _Session) -> None:
         """One waiter fewer; the last to leave cancels a call still running."""
@@ -425,34 +440,53 @@ class Annotator:
         facts = [f"{m.text} = {m.entry.meaning[:80]}" for m in a.matches[:3]]
         return "; ".join(facts) or None
 
+    def _words(self, a: Analysis, tgt: Lang) -> list[str]:
+        """The words of a line that get a meaning: those of the tokens its `line` event carries."""
+        tokens, _ = self._build(a, tgt, [], [], True, Depth.fast)
+        return [t.text for t in tokens if t.kind in _GLOSSED]
+
     def _start_session(
         self,
         req: AnnotateLinesRequest,
         todo: dict[str, int],
+        explain: dict[str, tuple[int, str, list[str]]],
         texts: list[str],
         langs: list[Lang],
         analyses: list[Analysis],
     ) -> _Session:
-        """One streamed call for `todo` ({stream key: index of a line with it}), in that order."""
+        """One streamed call that translates `todo` ({stream key: index of a line with it}), in that order,
+        and explains the words of `explain` ({stream key: (such an index, cache key, words)})."""
         loop = asyncio.get_running_loop()
-        session = _Session({key: loop.create_future() for key in todo})
+        session = _Session(
+            {key: loop.create_future() for key in todo}, {key: loop.create_future() for key in explain}
+        )
+        indexes = dict(todo)
+        for key, (i, _, _) in explain.items():
+            indexes.setdefault(key, i)
         # numbers the text on screen cannot guess, so a line reading "3|..." cannot answer for another
         base = secrets.randbelow(800) + 100
-        by_number = {base + n: (key, i) for n, (key, i) in enumerate(todo.items())}
+        by_number = {base + n: (key, i) for n, (key, i) in enumerate(indexes.items())}
         tgt = req.target_lang.value
         ctx = req.context.model_dump(exclude_none=True) if req.context else None
-        source = ", ".join(dict.fromkeys(lang_name(langs[i].value) for i in todo.values()))
+        source = ", ".join(dict.fromkeys(lang_name(langs[i].value) for i in indexes.values()))
 
         def one_line(i: int) -> str:
             return " ".join(texts[i].split())
 
         def streamed(numbers: list[int]) -> tuple[str, str]:
-            lines = []
+            lines, words, translating = [], [], False
             for n in numbers:
-                i = by_number[n][1]
+                key, i = by_number[n]
                 hint = self._hint(analyses[i])
                 lines.append([n, one_line(i), hint] if hint else [n, one_line(i)])
-            return SYSTEM_STREAM, stream_payload(lines, source, tgt, ctx)
+                translating = translating or (key in todo and not session.lines[key].done())
+                if key in explain and not session.glosses[key].done():
+                    words.append([n, explain[key][2]])
+            payload = stream_payload(lines, source, tgt, ctx)
+            if not words:
+                return SYSTEM_STREAM, payload
+            system = SYSTEM_STREAM_GLOSS if translating else SYSTEM_GLOSS
+            return system, stream_payload_words(payload, words)
 
         def whole(numbers: list[int]) -> tuple[str, str]:
             lines = [
@@ -470,44 +504,103 @@ class Annotator:
             session.lines[key].set_result(translation)
             self._store(key, {"translation": translation})
 
+        def deliver_glosses(n: int, row: str) -> bool:
+            key = by_number.get(n, (None, 0))[0]
+            if key not in explain or session.glosses[key].done():
+                return False
+            _, gloss_key, words = explain[key]
+            meanings = fit(words, parse_row(row))
+            if all(m is None for m in meanings):
+                return False
+            pairs = [[w, m] for w, m in zip(words, meanings, strict=True) if m is not None]
+            session.glosses[key].set_result(pairs)
+            if worth_keeping(meanings):
+                self._store(gloss_key, {"words": pairs})
+            return True
+
+        def translated() -> None:
+            """Lines still missing are given up now, not when the word meanings are over."""
+            for key, future in session.lines.items():
+                if not future.done():
+                    future.set_result("")
+                    if self._sessions.get(key) is session:
+                        del self._sessions[key]
+                    if key in explain:  # no translation, no word meanings
+                        lose(key)
+
+        def lose(key: str) -> None:
+            if not session.glosses[key].done():
+                session.glosses[key].set_result(None)
+            if self._gloss_sessions.get(key) is session:
+                del self._gloss_sessions[key]
+
         def landed(task: asyncio.Task) -> None:
             if not task.cancelled() and (error := task.exception()):
                 log.error("line stream failed: %s", describe_error(error))
-            for future in session.lines.values():
-                if not future.done():
-                    future.set_result("")
+            translated()
+            for key in explain:
+                lose(key)
             self._land(session)
 
-        session.task = asyncio.create_task(self.streamer.run(Job(streamed, whole), list(by_number), deliver))
+        numbers = [n for n, (key, _) in by_number.items() if key in todo]
+        glosses = None
+        if explain:
+            wanted = [n for n, (key, _) in by_number.items() if key in explain]
+            glosses = Glosses(wanted, deliver_glosses, translated)
+        session.task = asyncio.create_task(self.streamer.run(Job(streamed, whole), numbers, deliver, glosses))
         self._sessions.update(dict.fromkeys(todo, session))
+        self._gloss_sessions.update(dict.fromkeys(explain, session))
         session.task.add_done_callback(landed)
         return session
 
-    async def stream_lines(self, req: AnnotateLinesRequest) -> AsyncGenerator[LineAnnotation, None]:
-        """Every input line once, as soon as its translation is known: cached ones first."""
+    async def stream_lines(
+        self, req: AnnotateLinesRequest
+    ) -> AsyncGenerator[LineAnnotation | LineGlosses, None]:
+        """Every input line once, as soon as its translation is known: cached ones first. With
+        `req.glosses`, also the word meanings of a translated line, some time after it."""
         started = time.perf_counter()
         tgt = req.target_lang
         texts, langs, analyses, fast_keys = self._prepare(req)
-        keys = [
-            cache_key(STREAM_PROMPT_VERSION, self.llm.model, lg, tgt, fold(t)[0])
-            for t, lg in zip(texts, langs, strict=True)
-        ]
+
+        def key_of(version: str, i: int) -> str:
+            return cache_key(version, self.llm.model, langs[i], tgt, fold(texts[i])[0])
+
+        keys = [key_of(STREAM_PROMPT_VERSION, i) for i in range(len(texts))]
         where: dict[str, list[int]] = {}  # stream key -> the lines that share it
         for i, key in enumerate(keys):
             where.setdefault(key, []).append(i)
+
+        words: dict[str, list[str]] = {}  # stream key -> the words to explain
+        if req.glosses:
+            for key, indexes in where.items():
+                i = indexes[0]
+                if langs[i] != tgt and (found_words := self._words(analyses[i], tgt)):
+                    words[key] = found_words
 
         async def cached(key: str) -> str | None:
             fast, own = await asyncio.gather(self._cached(fast_keys[where[key][0]]), self._cached(key))
             hit = fast or own
             return (hit["translation"].strip() or None) if hit else None
 
-        found = await asyncio.gather(*(cached(k) for k in where))
+        async def cached_glosses(key: str) -> list | None:
+            """Only if they still fit the words: the key ignores some differences between texts."""
+            hit = await self._cached(key_of(GLOSS_PROMPT_VERSION, where[key][0]))
+            return hit["words"] if hit and worth_keeping(fit(words[key], hit["words"])) else None
+
+        found, found_glosses = await asyncio.gather(
+            asyncio.gather(*(cached(k) for k in where)),
+            asyncio.gather(*(cached_glosses(k) for k in words)),
+        )
         known = {k: t for k, t in zip(where, found, strict=True) if t is not None}
+        explained = {k: g for k, g in zip(words, found_glosses, strict=True) if g is not None}
         sent: set[int] = set()
+        unexplained: set[int] = set()  # lines sent translated whose word meanings are still to be sent
 
         def line(i: int, translation: str) -> LineAnnotation:
             tokens, exprs = self._build(analyses[i], tgt, [], [], True, Depth.fast)  # dictionaries only
             sent.add(i)
+            if translation and keys[i] in words:
+                unexplained.add(i)
             elapsed = time.perf_counter() - started
             if self.metrics and len(sent) == 1:
                 self.metrics.observe("monet_lines_stream_first_line_seconds", elapsed)
@@ -522,11 +615,36 @@ class Annotator:
                 expressions=exprs,
             )
 
+        def due_glosses() -> list[LineGlosses]:
+            out = []
+            for i in sorted(unexplained):
+                if keys[i] not in explained:
+                    continue
+                unexplained.discard(i)
+                if pairs := explained[keys[i]]:
+                    tokens, _ = self._build(analyses[i], tgt, [], [], True, Depth.fast)
+                    glossed = [t.text for t in tokens if t.kind in _GLOSSED]
+                    meanings = iter(fit(glossed, pairs))
+                    row = [next(meanings) if t.kind in _GLOSSED else None for t in tokens]
+                    if any(row):
+                        out.append(LineGlosses(id=req.lines[i].id, glosses=row))
+            return out
+
         # No await from here to the waiter counts: claim every missing line or join whoever has it
         waiting: dict[asyncio.Future, list[tuple[str, str]]] = {}  # -> [(stream key, key in its result)]
+        explaining: dict[asyncio.Future, str] = {}  # -> stream key
         joined: dict[_Flight | _Session, None] = {}
         todo: dict[str, int] = {}
+        explain: dict[str, tuple[int, str, list[str]]] = {}
+        budget = MAX_GLOSSED_WORDS
         for key, indexes in where.items():
+            if key in words and key not in explained:
+                if session := self._gloss_sessions.get(key):
+                    joined[session] = None
+                    explaining[session.glosses[key]] = key
+                elif len(words[key]) <= budget:
+                    budget -= len(words[key])
+                    explain[key] = (indexes[0], key_of(GLOSS_PROMPT_VERSION, indexes[0]), words[key])
             if key in known:
                 continue
             fast_key = fast_keys[indexes[0]]
@@ -541,11 +659,13 @@ class Annotator:
         self._count("stream", "hit", sum(len(where[k]) for k in known))
         self._count("stream", "miss", len(todo))
         self._count("stream", "shared", len(req.lines) - len(todo) - sum(len(where[k]) for k in known))
-        if todo:
-            session = self._start_session(req, todo, texts, langs, analyses)
+        if todo or explain:
+            session = self._start_session(req, todo, explain, texts, langs, analyses)
             joined[session] = None
             for key in todo:
                 waiting.setdefault(session.lines[key], []).append((key, key))
+            for key in explain:
+                explaining[session.glosses[key]] = key
         for f in joined:
             f.waiters += 1
 
@@ -554,8 +674,15 @@ class Annotator:
                 for key, translation in known.items():
                     for i in where[key]:
                         yield line(i, translation)
-                while waiting:
-                    done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                for event in due_glosses():
+                    yield event
+                while True:
+                    # nothing to wait for on lines that could not be translated
+                    lost = {keys[i] for i in sent} - {keys[i] for i in unexplained}
+                    explaining = {f: k for f, k in explaining.items() if k not in lost}
+                    if not waiting and not explaining:
+                        break
+                    done, _ = await asyncio.wait([*waiting, *explaining], return_when=asyncio.FIRST_COMPLETED)
                     for future in [f for f in waiting if f in done]:  # in request order
                         for key, result_key in waiting.pop(future):
                             result = future.result()
@@ -563,6 +690,10 @@ class Annotator:
                                 result = result.get(result_key, {}).get("translation", "").strip()
                             for i in where[key]:
                                 yield line(i, result)
+                    for future in [f for f in explaining if f in done]:
+                        explained[explaining.pop(future)] = future.result()
+                    for event in due_glosses():
+                        yield event
             except Exception as e:
                 if not sent:
                     raise  # nothing on the wire yet: an ordinary error response
