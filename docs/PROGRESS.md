@@ -11,6 +11,8 @@ Append newest at the bottom. Keep entries short: what was done, what's next, got
 ## Contract requests
 - **`POST /v1/annotate/lines/stream` (2026-12-27, contract 0.2.0).** The Lens sends the whole screen in one request and gets each line as soon as it is translated. Measured with the real model on a 24-line screen, one call, compact answer format, 3 of 4 calls (1 hung): first line 0.35-0.5 s, all lines 1.0-1.2 s; today's format took 0.5-0.9 s and 1.9-2.9 s. Additive: `annotateLines` stays. Server: A-23. App: F-34.
 
+- **Word meanings in the line stream (2026-12-28, contract 0.3.0).** The user wants pinyin and a word-by-word meaning in the Lens card without a second request. `glosses: true` adds one `glosses` event per line after its translation; clients that do not ask see no change. Real model, 12 zh lines to es in one call: 82 of 82 words covered; the glosses end 2.5-5 s after the last translation.
+
 ## Log
 - 2026-10-10 · setup · Portable toolchain in `.tools` (bootstrap.ps1), DB guard hook, docs (PRODUCT, ARCHITECTURE, DESIGN_SYSTEM), contract v0.1.0, backlog. API A-01 in progress on main.
 - 2026-10-10 · api · A-01 done: annotate pipeline (jieba + pypinyin w/ word context, lexicon matcher for 成语/梗/歇后语/es+en idioms, grounded LLM prompts, fake/gemini/openai_compat providers, tiered cache, degraded mode), `/v1/health|me|annotate|annotate/lines|feedback`, problem+json, dev auth, rate limit, contract-conformance test. 48 tests. Note: a translation of "" means the LLM was unavailable (see `note`). Next: A-02 chengyu data, A-03 playground.
