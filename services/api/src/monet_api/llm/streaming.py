@@ -24,6 +24,7 @@ from monet_api.llm.base import (
     describe_error,
 )
 from monet_api.llm.fallback import FallbackProvider
+from monet_api.llm.glosses import is_meanings
 
 log = logging.getLogger(__name__)
 
@@ -35,14 +36,14 @@ class LineParser:
     """`number|translation` lines out of text cut anywhere. Anything else (blank lines, code fences,
     chatter) is ignored, and a line counts only once it is complete.
 
-    With `glosses`, the rows after `==` are word meanings, returned by `take_glosses`. Without the `==`, a
-    number seen before on a row with a `=` starts them. `only_glosses`: there are no translations."""
+    With `words` ({number: the words to explain}), the rows after `==` are word meanings, returned by
+    `take_glosses`; so is any row before it that reads as the meanings of its line's words, in case the
+    model leaves the `==` out. `only_glosses`: there are no translations."""
 
-    def __init__(self, *, glosses: bool = False, only_glosses: bool = False) -> None:
+    def __init__(self, *, words: dict[int, list[str]] | None = None, only_glosses: bool = False) -> None:
         self._tail = ""
-        self._glosses = glosses
+        self._words = words or {}
         self.translated = only_glosses  # the translations are over, what follows are meanings
-        self._seen: set[int] = set()
         self._rows: list[tuple[int, str]] = []
 
     def feed(self, delta: str) -> list[tuple[int, str]]:
@@ -59,19 +60,15 @@ class LineParser:
         return rows
 
     def _answer(self, line: str) -> tuple[int, str] | None:
-        if self._glosses and _SEPARATOR.match(line):
+        if self._words and _SEPARATOR.match(line):
             self.translated = True
             return None
         if not ((m := _ANSWER.match(line)) and (text := m.group(2).strip())):
             return None
         number = int(m.group(1))
-        if self._glosses:
-            if not self.translated and number in self._seen and ("=" in text or "＝" in text):
-                self.translated = True
-            if self.translated:
-                self._rows.append((number, text))
-                return None
-            self._seen.add(number)
+        if self.translated or (number in self._words and is_meanings(text, self._words[number])):
+            self._rows.append((number, text))
+            return None
         return number, text
 
 
@@ -89,7 +86,7 @@ class Glosses:
     """The word meanings wanted from a run, along with its translations or, with no translation left to
     make, on their own."""
 
-    numbers: list[int]
+    words: dict[int, list[str]]  # by line number
     deliver: Callable[[int, str], bool]  # a row of meanings; False: unusable, still wanted
     translated: Callable[[], None]  # no more translations will come from this run
 
@@ -239,7 +236,7 @@ class LineStreamer:
         glosses: Glosses | None = None,
     ) -> None:
         missing = dict.fromkeys(numbers)  # ordered set
-        unglossed = dict.fromkeys(glosses.numbers if glosses else ())
+        unglossed = dict.fromkeys(glosses.words if glosses else ())
         order = self._order()
         untried = list(order)
         events: asyncio.Queue = asyncio.Queue()
@@ -260,7 +257,7 @@ class LineStreamer:
             # the missing translations first, then lines that only lack meanings and nobody is writing
             covered = frozenset().union(*(b.asked for b in glossing))
             wanted = [*missing, *(n for n in unglossed if n not in missing and n not in covered)]
-            parser = LineParser(glosses=bool(unglossed), only_glosses=not missing)
+            parser = LineParser(words=glosses.words if glosses else None, only_glosses=not missing)
             now = time.monotonic()
             a = _Attempt(p, now, now, asked=frozenset(wanted))
             with depth_scope("stream"):  # the task keeps this context: output cap

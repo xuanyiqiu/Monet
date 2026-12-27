@@ -98,7 +98,8 @@ paths:
 
         With `glosses: true` each translated line may also get one `glosses` event, after its `line`
         event and never delaying a translation: the meaning in context of each of its words. A line
-        whose glosses could not be had simply gets none. `done` still comes last.
+        whose glosses could not be had simply gets none. `done` still comes last. The same event
+        explains the line's expressions in the target language.
 
         `expressions` come from the dictionaries only and are not confirmed in context; use
         `annotate` for the full explanation.
@@ -448,6 +449,13 @@ components:
           description: |
             One entry per token of the line's `tokens`, in the same order: what the word means here,
             in the target language, or null (punctuation, spaces, unknown).
+          items: { type: string, nullable: true }
+        expressions:
+          type: array
+          description: |
+            One entry per expression of the line's `expressions`, in the same order: a short
+            explanation in the target language of what it means here, or null. It replaces the
+            dictionary's `meaning`, which may be in another language. Empty when there is none.
           items: { type: string, nullable: true }
 
     DocumentStatus:

@@ -49,6 +49,7 @@ One model call translates a whole screen and each line is sent as soon as it is 
 | `LLM_STREAM_FIRST_LINE_S` | 1.2 | no line by then: a second attempt (same model if it is the first fast model or answered recently, else the next) |
 | `LLM_STREAM_STALL_S` | 2.0 | silent this long after that: one more attempt, for the missing lines only |
 | `LLM_STREAM_MAX_CALLS` | 4 | model calls per request, including failovers after 429 / 5xx |
+| `LLM_STREAM_GLOSS_S` | 12 | word meanings (`glosses: true`): this long after the last translation, then they are given up |
 | `LLM_DEADLINE_FAST_S` | 10 | whole request; lines still missing come with an empty translation |
 | `LLM_MAX_OUTPUT_TOKENS_STREAM` | 8192 | output cap of one streamed call |
 

@@ -545,7 +545,7 @@ class Annotator:
         numbers = [n for n, (key, _) in by_number.items() if key in todo]
         glosses = None
         if explain:
-            wanted = [n for n, (key, _) in by_number.items() if key in explain]
+            wanted = {n: explain[key][2] for n, (key, _) in by_number.items() if key in explain}
             glosses = Glosses(wanted, deliver_glosses, translated)
         session.task = asyncio.create_task(self.streamer.run(Job(streamed, whole), numbers, deliver, glosses))
         self._sessions.update(dict.fromkeys(todo, session))
