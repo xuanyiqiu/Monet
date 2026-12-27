@@ -1,6 +1,7 @@
 package dev.monet.app.core.di
 
 import android.content.Context
+import android.util.Log
 import dev.monet.app.BuildConfig
 import dev.monet.app.core.auth.AuthRepository
 import dev.monet.app.core.auth.SessionStore
@@ -9,11 +10,17 @@ import dev.monet.app.core.data.AnnotationCache
 import dev.monet.app.core.data.CachingMonetApi
 import dev.monet.app.core.data.NotebookRepository
 import dev.monet.app.core.data.ReadingPositionStore
+import dev.monet.app.core.data.lines.LineDisk
+import dev.monet.app.core.data.lines.LineIndex
 import dev.monet.app.core.network.FakeMonetApi
 import dev.monet.app.core.network.MonetApi
 import dev.monet.app.core.network.RemoteMonetApi
 import dev.monet.app.core.settings.SettingsRepository
+import dev.monet.app.feature.lens.StreamSupport
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -23,14 +30,26 @@ import kotlinx.coroutines.runBlocking
 class AppContainer(context: Context) {
     val settingsRepository = SettingsRepository(context)
 
+    private val annotations = AnnotationCache(File(context.cacheDir, "annotations"))
+
+    /** Every screen line translated so far; see [LineIndex]. */
+    val lineIndex = LineIndex(
+        disk = LineDisk(File(context.cacheDir, "lines/index.db"), onError = { Log.w("Monet", "Line index reset", it) }),
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    )
+
+    val streamSupport = StreamSupport()
+
     val auth = AuthRepository(
         api = SupabaseAuthApi(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY),
         store = SessionStore(context),
+        onSignOut = {
+            lineIndex.clear()
+            annotations.clear()
+        },
     )
 
     val readingPositions = ReadingPositionStore(File(context.filesDir, "reading_positions.json"))
-
-    private val annotations = AnnotationCache(File(context.cacheDir, "annotations"))
 
     val notebook = NotebookRepository(File(context.filesDir, "notebook.json"))
 

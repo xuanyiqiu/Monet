@@ -9,8 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
-import dev.monet.app.core.network.Lang
-import dev.monet.app.core.network.SourceLang
+import dev.monet.app.core.settings.Settings
 import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.feature.lens.capture.CaptureHold
 import dev.monet.app.feature.lens.capture.CaptureSize
@@ -82,11 +81,12 @@ internal class ReadingController(
     private val reader = ScreenReader()
     /** The session holds only the top of the screen so far; the rest is still being recognized. */
     private var partial = false
-    private val store = TranslationStore(host::now)
     private val translator = LineTranslator(
         scope = host.scope,
-        store = store,
-        annotateLines = { host.container.api.annotateLines(it) },
+        index = host.container.lineIndex,
+        api = host.container.api,
+        support = host.container.streamSupport,
+        clock = host::now,
         activeUnits = { ui?.session?.active.orEmpty() },
         onChanged = ::publish,
         onError = { Log.e(TAG, "Translating the screen failed", it) },
@@ -100,7 +100,7 @@ internal class ReadingController(
     private var ui by mutableStateOf<ReadingUiState?>(null)
     private var textScale = 1f
     private var requestedAlpha = DEFAULT_CARD_ALPHA
-    private var lang: Pair<Lang, SourceLang>? = null
+    private var lang: LineLang? = null
     private var hidden = false
     private var following = true
     private var readJob: Job? = null
@@ -326,7 +326,10 @@ internal class ReadingController(
             firstStripStart(units, knownTexts, history, settings.linesPerStep, target, source) ?: return false
         }
         if (probe) return true
-        lang = settings.targetLang to settings.sourceLang
+        val shownIn = lineLang(settings)
+        // Lines already known are on the card from the start.
+        translator.prepare(units, shownIn)
+        lang = shownIn
         requestedAlpha = (readScrimAlpha(settings.overlayOpacity) + 0.05f).coerceAtMost(0.95f)
         partial = !complete
         ui = ReadingUiState(
@@ -335,7 +338,6 @@ internal class ReadingController(
             cardAlpha = readableAlpha(),
             textScale = textScale,
         )
-        translator.onPageChanged(units)
         reread.done()
         ensureBand()
         ensureCard()
@@ -512,7 +514,7 @@ internal class ReadingController(
         LensState.update { it.copy(reading = progress) }
         val pair = lang
         val translations = state.session.active.associate { unit ->
-            unit.id to ((pair?.let { store.get(unit.text, it.first, it.second) }) ?: ChipText.Loading)
+            unit.id to (pair?.let { translator.chip(unit.text, it) } ?: ChipText.Loading)
         }
         var changed = false
         if (translations != state.translations) {
@@ -610,21 +612,25 @@ internal class ReadingController(
     private fun retry() {
         val state = ui ?: return
         val pair = lang ?: return
-        translator.forgetFailed(state.session.active, pair.first, pair.second)
+        translator.forgetFailed(state.session.active, pair)
         publish()
         requestTranslations()
     }
 
-    /** Asks for the lines on screen and the next step's; see [LineTranslator]. */
+    private fun lineLang(settings: Settings) = LineLang(
+        settings.targetLang,
+        settings.sourceLang,
+        if (settings.useFakeApi) LineLang.FAKE_SERVER else settings.apiBaseUrl,
+    )
+
+    /** Asks for the lines on screen that are not known yet; see [LineTranslator]. */
     private fun requestTranslations() {
         if (ui == null) return
         host.scope.launch {
-            val settings = host.container.settingsRepository.settings.first()
-            val target = settings.targetLang
-            val source = settings.sourceLang
-            lang = target to source
+            val pair = lineLang(host.container.settingsRepository.settings.first())
+            lang = pair
             val session = ui?.session ?: return@launch
-            translator.request(session, target, source)
+            translator.request(session, pair, host.displaySize().second - host.navigationBarPx())
         }
     }
 

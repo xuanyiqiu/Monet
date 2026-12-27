@@ -14,6 +14,8 @@ class AuthRepository(
     private val api: SupabaseAuthApi,
     private val store: SessionStore,
     private val clock: () -> Long = { System.currentTimeMillis() / 1000 },
+    /** Runs when the session ends, by the user or by the server: what belongs to it goes too. */
+    private val onSignOut: suspend () -> Unit = {},
 ) {
     val state: Flow<AuthState> = store.session.map { if (it == null) AuthState.SignedOut else AuthState.SignedIn }
 
@@ -24,7 +26,10 @@ class AuthRepository(
         store.save(api.signIn(email.trim(), password))
     }
 
-    suspend fun signOut() = store.clear()
+    suspend fun signOut() {
+        store.clear()
+        onSignOut()
+    }
 
     /**
      * A token that is valid now, or null when nobody is signed in (or the server ended the session).
@@ -41,7 +46,7 @@ class AuthRepository(
             when {
                 // The server ended the session: the user must sign in again.
                 e.kind == AuthException.Kind.SESSION_EXPIRED -> {
-                    store.clear()
+                    signOut()
                     null
                 }
                 // Offline: keep the session, and use the old token while it is still accepted.

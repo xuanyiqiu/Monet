@@ -1,138 +1,217 @@
 package dev.monet.app.feature.lens
 
 import dev.monet.app.R
+import dev.monet.app.core.data.lines.LineIndex
+import dev.monet.app.core.data.lines.LineKey
+import dev.monet.app.core.data.lines.LineValue
+import dev.monet.app.core.data.lines.lineKey
 import dev.monet.app.core.network.AnnotateLinesRequest
-import dev.monet.app.core.network.AnnotateLinesResponse
 import dev.monet.app.core.network.AnnotationContext
 import dev.monet.app.core.network.ApiException
 import dev.monet.app.core.network.Lang
+import dev.monet.app.core.network.LineAnnotation
 import dev.monet.app.core.network.LineInput
+import dev.monet.app.core.network.MonetApi
 import dev.monet.app.core.network.SourceLang
 import dev.monet.app.core.ui.UiText
 import dev.monet.app.core.ui.uiText
 import dev.monet.app.feature.detail.underlineStyle
 import dev.monet.app.feature.lens.capture.ReadingSession
 import dev.monet.app.feature.lens.capture.ReadingUnit
-import dev.monet.app.feature.lens.capture.matchKey
+import dev.monet.app.feature.lens.capture.WRAPPED_GAP_FACTOR
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** What a line is translated into, and by which server ([FAKE_SERVER] for the debug fake). */
+internal data class LineLang(val target: Lang, val source: SourceLang, val server: String = "") {
+    fun key(text: String): LineKey = lineKey(text, target, source, if (server == FAKE_SERVER) FAKE_SERVER else "")
+
+    companion object {
+        const val FAKE_SERVER = "fake"
+    }
+}
+
+/** Servers found to have no streaming endpoint; kept for as long as the app runs. */
+class StreamSupport {
+    private val without = HashSet<String>()
+
+    @Synchronized
+    fun isMissing(server: String): Boolean = server in without
+
+    @Synchronized
+    fun markMissing(server: String) {
+        without.add(server)
+    }
+}
+
+/** A block that reaches the bottom edge may go on below it (same test as `closedBlocks`). */
+internal fun isCutOff(unit: ReadingUnit, contentBottom: Int): Boolean {
+    val lineHeight = (unit.bounds.bottom - unit.bounds.top) / unit.lineCount.coerceAtLeast(1)
+    return unit.bounds.bottom + WRAPPED_GAP_FACTOR * lineHeight >= contentBottom
+}
+
 /**
- * Asks for the translations of a reading, the lines on screen first: the active units go out in
- * small batches, then only the next step's units. The server answers a request when all of it is
- * done, so a small request is what makes the visible lines fast. At most [MAX_IN_FLIGHT] requests
- * run at once, and every batch is published as soon as it returns.
+ * Asks for the translations of a screen. Every line that is not in [index] and not already on its way
+ * goes out in one streamed request, the active step first, then what follows, then what is above;
+ * each line is stored and shown as soon as it arrives. A server without the streaming endpoint is
+ * asked in small batches instead: the active units, then the next step's.
  *
- * Results go into [store]; [onChanged] says it is worth reading again.
+ * At most [MAX_IN_FLIGHT] requests run at once. Answers are found again by the text's key, never by
+ * position, so they survive scrolls, rebuilt units and a change of language.
  *
  * Not thread-safe: call every method, and run [scope], on one thread (the main dispatcher).
  */
 internal class LineTranslator(
     private val scope: CoroutineScope,
-    private val store: TranslationStore,
-    private val annotateLines: suspend (AnnotateLinesRequest) -> AnnotateLinesResponse,
-    /** The units on screen at this moment; decides how a late failure is shown. */
+    private val index: LineIndex,
+    private val api: MonetApi,
+    private val support: StreamSupport,
+    private val clock: () -> Long,
+    /** The units on screen at this moment; decides what is worth publishing and how a failure shows. */
     private val activeUnits: () -> List<ReadingUnit>,
     private val onChanged: () -> Unit,
     private val onError: (Exception) -> Unit = {},
 ) {
-    private class Batch(
-        val units: List<ReadingUnit>,
-        val target: Lang,
-        val source: SourceLang,
-        val surrounding: String,
-        /** Whether these lines were on screen when the batch was planned; false for a prefetch. */
-        val active: Boolean,
-    ) {
+    private class Line(val key: LineKey, val text: String, val active: Boolean)
+
+    private class Batch(val lines: List<Line>, val lang: LineLang, val surrounding: String, val streamed: Boolean) {
+        /** Request id to line, for the lines not answered yet. Ids mean nothing outside this request. */
+        val pending = LinkedHashMap<String, Line>().apply { lines.forEachIndexed { i, line -> put("$i", line) } }
+        /** [LineIndex.generation] when it was sent. */
+        var generation = 0
         var job: Job? = null
     }
+
+    private class Failure(val note: UiText?, val at: Long)
+
+    private class Screen(val session: ReadingSession, val lang: LineLang, val contentBottom: Int)
 
     private val queue = ArrayDeque<Batch>()
     private val inFlight = mutableListOf<Batch>()
 
-    /**
-     * Plans what [session] needs now. Whatever was still waiting is replaced, so lines the user has
-     * stepped past are never sent and newly active ones go ahead of an older prefetch. Lines already
-     * in flight, translated, or failed too recently are skipped.
-     */
-    fun request(session: ReadingSession, target: Lang, source: SourceLang) {
-        dropQueue()
-        // Answers in another language pair are of no use to the lines on screen.
-        inFlight.filter { it.target != target || it.source != source }.forEach(::cancel)
+    /** Kept in memory only; a line that is loading is one in [queue] or [inFlight]. */
+    private val failed = LinkedHashMap<LineKey, Failure>()
+    private var screen: Screen? = null
+    private var turn = 0
+    private var publishJob: Job? = null
 
-        val seen = HashSet<String>()
-        fun needed(units: List<ReadingUnit>) =
-            units.filter { store.needsRequest(it.text, target, source) && seen.add(matchKey(it.text)) }
-
-        val active = needed(session.active)
-        val prefetch = needed(session.upcoming().take(MAX_PREFETCH_LINES))
-        if (active.isNotEmpty() || prefetch.isNotEmpty()) {
-            val surrounding = session.units.joinToString(" ") { it.text }.take(MAX_CONTEXT_CHARS)
-            fun enqueue(units: List<ReadingUnit>, onScreen: Boolean) {
-                units.forEach { store.put(it.text, target, source, ChipText.Loading) }
-                queue.add(Batch(units, target, source, surrounding, onScreen))
-            }
-            if (active.isNotEmpty()) {
-                enqueue(active.take(FIRST_BATCH_LINES), true)
-                active.drop(FIRST_BATCH_LINES).chunked(MAX_BATCH_LINES).forEach { enqueue(it, true) }
-            }
-            if (prefetch.isNotEmpty()) enqueue(prefetch, false)
-            pump()
-        }
-        onChanged()
+    /** What the card shows for [text] right now. */
+    fun chip(text: String, lang: LineLang): ChipText {
+        val key = lang.key(text)
+        val value = index.peek(key)
+        if (value != null && index.isFresh(value)) return value.toChip()
+        if (isOnItsWay(key)) return ChipText.Loading
+        // An old translation is better than a failure.
+        if (value != null) return value.toChip()
+        val failure = failed[key] ?: return ChipText.Loading
+        return ChipText.Unavailable(failure.note)
     }
 
-    /** Forgets the failures among [units], so the next [request] asks again. Lines in flight stay. */
-    fun forgetFailed(units: List<ReadingUnit>, target: Lang, source: SourceLang) {
-        units.forEach {
-            if (store.get(it.text, target, source) is ChipText.Unavailable) store.forget(it.text, target, source)
-        }
+    /** Looks [units] up on disk, so lines already known show at once. */
+    suspend fun prepare(units: List<ReadingUnit>, lang: LineLang) {
+        val keys = units.mapTo(HashSet()) { lang.key(it.text) }
+        index.pin(keys)
+        index.load(keys)
     }
 
     /**
-     * A new read replaced the page: drops what was waiting, and cancels the requests that have no
-     * line left on [units]. The caller then calls [request] for the new page.
+     * Asks for what [session] needs now. Whatever was still waiting to be sent is replaced, so lines
+     * the user has left are never sent. [contentBottom] is the bottom edge of the page on screen.
      */
-    fun onPageChanged(units: List<ReadingUnit>) {
-        dropQueue()
-        val page = units.mapTo(HashSet()) { matchKey(it.text) }
-        inFlight.filter { batch -> batch.units.none { matchKey(it.text) in page } }.forEach(::cancel)
+    suspend fun request(session: ReadingSession, lang: LineLang, contentBottom: Int = Int.MAX_VALUE) {
+        val mine = ++turn
+        prepare(session.units, lang)
+        // A newer call has taken over while the disk was being read.
+        if (mine != turn) return
+        screen = Screen(session, lang, contentBottom)
+        plan()
+    }
+
+    /** Forgets the failures among [units], so the next [request] asks again. Lines on their way stay. */
+    fun forgetFailed(units: List<ReadingUnit>, lang: LineLang) {
+        units.forEach { failed.remove(lang.key(it.text)) }
     }
 
     fun cancelAll() {
-        dropQueue()
+        turn++
+        screen = null
+        queue.clear()
         inFlight.toList().forEach(::cancel)
+        publishJob?.cancel()
+        index.pin(emptySet())
     }
 
-    private fun dropQueue() {
-        queue.forEach(::forgetLoading)
+    private fun plan() {
+        val now = screen ?: return
+        val (session, lang) = now.session to now.lang
         queue.clear()
+        val streamed = !support.isMissing(lang.server)
+        val onScreen = session.units.mapTo(HashSet()) { lang.key(it.text) }
+        fun isNeeded(batch: Batch) = batch.pending.values.any { it.key in onScreen }
+        if (!streamed) inFlight.filterNot(::isNeeded).forEach(::cancel)
+
+        var lines = wanted(now, streamed)
+        // A third stream is needed: drop the older one nobody is waiting for, else the oldest. What
+        // it still owed and is on screen goes into the new request, so no visible line is lost.
+        if (streamed && lines.isNotEmpty() && inFlight.size >= MAX_IN_FLIGHT) {
+            cancel(inFlight.firstOrNull { !isNeeded(it) } ?: inFlight.first())
+            lines = wanted(now, streamed)
+        }
+
+        if (lines.isNotEmpty()) {
+            val surrounding = session.units.joinToString(" ") { it.text }.take(MAX_CONTEXT_CHARS)
+            val batches = if (streamed) {
+                lines.chunked(MAX_STREAM_LINES)
+            } else {
+                val (active, ahead) = lines.partition { it.active }
+                val first = active.take(FIRST_BATCH_LINES)
+                listOf(first) + active.drop(FIRST_BATCH_LINES).chunked(MAX_BATCH_LINES) + listOf(ahead)
+            }
+            batches.filter { it.isNotEmpty() }.forEach { queue.add(Batch(it, lang, surrounding, streamed)) }
+            pump()
+        }
+        publishNow()
     }
+
+    /** The lines to ask for, in order, each key once. */
+    private fun wanted(now: Screen, streamed: Boolean): List<Line> {
+        val session = now.session
+        val below = if (streamed) session.units.drop(session.end) else session.upcoming().take(MAX_PREFETCH_LINES)
+        val above = if (streamed) session.read else emptyList()
+        val rest = (below + above).filterNot { isCutOff(it, now.contentBottom) }
+        val seen = HashSet<LineKey>()
+        return (session.active.map { it to true } + rest.map { it to false }).mapNotNull { (unit, active) ->
+            val key = now.lang.key(unit.text)
+            if (unit.text.isBlank() || !seen.add(key) || !needsRequest(key)) null else Line(key, unit.text, active)
+        }
+    }
+
+    private fun needsRequest(key: LineKey): Boolean {
+        if (isOnItsWay(key)) return false
+        val value = index.peek(key)
+        if (value != null && index.isFresh(value)) return false
+        val failure = failed[key] ?: return true
+        return clock() - failure.at >= RETRY_AFTER_MS
+    }
+
+    private fun isOnItsWay(key: LineKey): Boolean =
+        inFlight.any { batch -> batch.pending.values.any { it.key == key } } ||
+            queue.any { batch -> batch.lines.any { it.key == key } }
 
     private fun cancel(batch: Batch) {
-        // Cleaned up here, not when the coroutine resumes: by then the lines may have been asked for again.
-        abandon(batch)
+        // Removed here, not when the coroutine resumes: its lines may be asked for again right away.
+        inFlight.remove(batch)
         batch.job?.cancel()
-    }
-
-    private fun abandon(batch: Batch) {
-        if (inFlight.remove(batch)) forgetLoading(batch)
-    }
-
-    private fun forgetLoading(batch: Batch) {
-        batch.units.forEach {
-            if (store.get(it.text, batch.target, batch.source) == ChipText.Loading) {
-                store.forget(it.text, batch.target, batch.source)
-            }
-        }
     }
 
     private fun pump() {
         while (inFlight.size < MAX_IN_FLIGHT) {
             val batch = queue.removeFirstOrNull() ?: return
+            batch.generation = index.generation
             inFlight.add(batch)
             // Lazy, so the job is known before anything runs, even on an immediate dispatcher.
             val job = scope.launch(start = CoroutineStart.LAZY) { send(batch) }
@@ -142,72 +221,110 @@ internal class LineTranslator(
     }
 
     private suspend fun send(batch: Batch) {
+        val request = AnnotateLinesRequest(
+            lines = batch.pending.map { (id, line) -> LineInput(id, line.text.take(MAX_LINE_CHARS)) },
+            targetLang = batch.lang.target,
+            sourceLang = batch.lang.source,
+            context = AnnotationContext(surrounding = batch.surrounding, app = SCREEN_OCR_HINT),
+        )
         try {
-            val response = annotateLines(
-                AnnotateLinesRequest(
-                    lines = batch.units.map { LineInput(it.id, it.text.take(MAX_LINE_CHARS)) },
-                    targetLang = batch.target,
-                    sourceLang = batch.source,
-                    context = AnnotationContext(surrounding = batch.surrounding, app = SCREEN_OCR_HINT),
-                ),
-            )
-            if (batch !in inFlight) return
-            complete(batch, response)
+            if (batch.streamed) {
+                api.annotateLinesStream(request).collect { answer(batch, it) }
+            } else {
+                api.annotateLines(request).lines.forEach { answer(batch, it) }
+            }
+            // Anything the server skipped must not stay "loading" forever.
+            finish(batch, null)
         } catch (e: CancellationException) {
-            abandon(batch)
+            inFlight.remove(batch)
             throw e
         } catch (e: ApiException) {
-            if (batch !in inFlight) return
-            val note = if (e.isOffline) uiText(R.string.common_unreachable) else e.problem?.title?.let { UiText.Raw(it) }
-            fail(batch, batch.units, note)
+            if (batch.streamed && (e.status == 404 || e.status == 405)) {
+                fallBack(batch)
+            } else {
+                finish(batch, if (e.isOffline) uiText(R.string.common_unreachable) else e.problem?.title?.let { UiText.Raw(it) })
+            }
         } catch (e: Exception) {
-            if (batch !in inFlight) return
             onError(e)
-            fail(batch, batch.units, null)
+            finish(batch, null)
         }
-        inFlight.remove(batch)
-        pump()
-        onChanged()
     }
 
-    private fun complete(batch: Batch, response: AnnotateLinesResponse) {
-        val byId = response.lines.associateBy { it.id }
-        val unanswered = batch.units.filter { unit ->
-            val line = byId[unit.id]
-            if (line == null || line.translation.isBlank()) {
-                true
-            } else {
-                val hint = line.expressions.firstOrNull()?.kind?.underlineStyle()
-                store.put(unit.text, batch.target, batch.source, ChipText.Text(line.translation, hint))
-                false
-            }
+    private fun answer(batch: Batch, answer: LineAnnotation) {
+        if (batch !in inFlight) return
+        val line = batch.pending.remove(answer.id) ?: return
+        if (answer.translation.isBlank()) {
+            fail(line, null)
+        } else {
+            failed.remove(line.key)
+            val hint = answer.expressions.firstOrNull()?.kind?.underlineStyle()
+            // Stored under the pair it was asked for, on screen or not.
+            index.put(line.key, LineValue(answer.translation, hint, clock()), batch.generation)
         }
-        // Anything the server skipped must not stay "loading" forever.
-        fail(batch, unanswered, null)
+        publishSoon(listOf(line.key))
+    }
+
+    /** The request is over; what is still pending failed. */
+    private fun finish(batch: Batch, note: UiText?) {
+        if (!inFlight.remove(batch)) return
+        val missing = batch.pending.values.toList()
+        missing.forEach { fail(it, note) }
+        pump()
+        publishSoon(missing.map { it.key })
+    }
+
+    private fun fallBack(batch: Batch) {
+        if (!inFlight.remove(batch)) return
+        support.markMissing(batch.lang.server)
+        plan()
     }
 
     /**
-     * A line that is (or was, when sent) on screen says it is unavailable. A prefetched line nobody
-     * has seen is forgotten instead, so stepping onto it asks again.
+     * A line that is (or was, when sent) on screen says it is unavailable. One nobody has seen is
+     * simply forgotten, so reaching it asks again.
      */
-    private fun fail(batch: Batch, units: List<ReadingUnit>, note: UiText?) {
-        val onScreen = activeUnits().mapTo(HashSet()) { matchKey(it.text) }
-        units.forEach {
-            if (batch.active || matchKey(it.text) in onScreen) {
-                store.put(it.text, batch.target, batch.source, ChipText.Unavailable(note))
-            } else {
-                store.forget(it.text, batch.target, batch.source)
-            }
+    private fun fail(line: Line, note: UiText?) {
+        failed.remove(line.key)
+        if (!line.active && line.key !in activeKeys()) return
+        failed[line.key] = Failure(note, clock())
+        while (failed.size > MAX_FAILURES) failed.remove(failed.keys.first())
+    }
+
+    private fun activeKeys(): Set<LineKey> {
+        val lang = screen?.lang ?: return emptySet()
+        return activeUnits().mapTo(HashSet()) { lang.key(it.text) }
+    }
+
+    private fun publishNow() {
+        publishJob?.cancel()
+        onChanged()
+    }
+
+    /** Answers that arrive close together are shown together; ones nobody sees are not published. */
+    private fun publishSoon(keys: List<LineKey>) {
+        if (publishJob?.isActive == true) return
+        val visible = activeKeys()
+        if (keys.none { it in visible }) return
+        publishJob = scope.launch {
+            delay(PUBLISH_DELAY_MS)
+            publishJob = null
+            onChanged()
         }
     }
 
+    private fun LineValue.toChip() = ChipText.Text(translation, hint)
+
     companion object {
         const val MAX_IN_FLIGHT = 2
+        const val MAX_STREAM_LINES = 50
         const val FIRST_BATCH_LINES = 4
         const val MAX_BATCH_LINES = 6
         const val MAX_PREFETCH_LINES = 6
         const val MAX_LINE_CHARS = 500
         const val MAX_CONTEXT_CHARS = 1_800
+        const val MAX_FAILURES = 600
+        const val RETRY_AFTER_MS = 30_000L
+        const val PUBLISH_DELAY_MS = 40L
 
         /** Tells the API the text was read off the screen, so it can allow for OCR slips. */
         const val SCREEN_OCR_HINT = "screen-ocr"

@@ -36,7 +36,11 @@ class AuthRepositoryTest {
     private val now = 1_000L
 
     /** Fake HTTP layer: [handler] sees each request and returns (status, body) or throws IOException. */
-    private fun repo(store: SessionStore, handler: (Request) -> Pair<Int, String>): AuthRepository {
+    private fun repo(
+        store: SessionStore,
+        onSignOut: suspend () -> Unit = {},
+        handler: (Request) -> Pair<Int, String>,
+    ): AuthRepository {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val (code, body) = handler(chain.request())
             Response.Builder()
@@ -48,7 +52,7 @@ class AuthRepositoryTest {
                 .build()
         }.build()
         val api = SupabaseAuthApi("https://example.supabase.co", "sb_publishable_test", client) { now }
-        return AuthRepository(api, store) { now }
+        return AuthRepository(api, store, { now }, onSignOut)
     }
 
     private fun store() = SessionStore(PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "auth.preferences_pb") })
@@ -134,6 +138,17 @@ class AuthRepositoryTest {
         val store = store().also { it.save(Session("a", "r", 1)) }
         repo(store) { 500 to "" }.signOut()
         assertNull(store.current())
+    }
+
+    @Test
+    fun `signing out, by the user or by the server, runs the clean-up`() = runBlocking {
+        var cleared = 0
+        val store = store().also { it.save(Session("old", "dead", 0)) }
+        val repo = repo(store, onSignOut = { cleared++ }) { 400 to """{"error_code":"refresh_token_not_found"}""" }
+        assertNull(repo.accessToken(force = true))
+        assertEquals(1, cleared)
+        repo.signOut()
+        assertEquals(2, cleared)
     }
 
     @Test

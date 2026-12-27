@@ -81,7 +81,7 @@ const val PAPER_LIGHT_THEME = 0xFFF7F4EE.toInt()
 /** "All" in the lines-per-step setting: one step covers everything on screen. */
 const val LINES_ALL = 1_000
 
-/** Text reduced to what survives OCR jitter between two captures of the same line (also the translation cache key). */
+/** Text reduced to what survives OCR jitter between two captures of the same line. */
 fun matchKey(text: String): String = text.filter { it.isLetterOrDigit() }.lowercase()
 
 /** Remembers what the user has already read, so a re-read after a scroll can skip it. */
