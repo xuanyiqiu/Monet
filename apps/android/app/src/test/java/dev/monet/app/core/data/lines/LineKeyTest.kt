@@ -6,7 +6,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
-/** The pairs are those of `services/api/tests/test_cache_repeats.py`. */
+/**
+ * Mirrors `fold()` in `services/api/src/monet_api/nlp/text.py`, with the pairs of its test
+ * `services/api/tests/test_cache_repeats.py` (PR #11). Change the two sides together.
+ */
 class LineKeyTest {
     private val line = "今天的会议开得很顺利，大家都很满意"
 
