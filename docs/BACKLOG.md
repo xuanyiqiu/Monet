@@ -93,6 +93,7 @@ Legend: `[ ]` todo · `[~] (branch)` in progress · `[x]` done. Work top-down wi
 - [ ] F-41 Lens select mode still waits a fixed 250 ms after hiding the pill, so a slow phone could capture it (reading was fixed in F-38). AC: same wait as `awaitCleanFrame`.
 - [ ] F-42 Lens details: long meanings break inside a word or are cut ("directament/e"). AC: previews with long Spanish meanings.
 - [ ] F-43 Lens: ask once more by itself when the active lines come back empty after a model stall, instead of only showing Try again. AC: unit test; no loop.
+- [x] F-44 Lens: every start read the page twice (the card blinked) and could keep only the lines above the open card. AC: one read per start on the emulator; no line lost.
 
 ## Later
 - Notebook + spaced repetition, accounts sync, offline pinyin, EPUB/images, scanned-PDF OCR.

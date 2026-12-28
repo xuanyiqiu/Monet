@@ -7,25 +7,30 @@ class CleanFrameTest {
     private fun ms(value: Long) = value * 1_000_000
 
     private fun choose(drawn: Long?, frame: Long?, now: Long) =
-        chooseFrame(drawn?.let(::ms), frame?.let(::ms), ms(now), startedAt = 0)
+        chooseFrame(drawn?.let(::ms), frame?.let(::ms), ms(now), requestedAt = ms(10))
 
     @Test
-    fun `a frame composed after the windows were drawn is clean once it has settled`() {
-        assertEquals(FrameChoice.WAIT, choose(drawn = 40, frame = 55, now = 60))
-        assertEquals(FrameChoice.CLEAN, choose(drawn = 40, frame = 55, now = 140))
+    fun `a still page whose frame was composed just before the drawing was confirmed is clean`() {
+        assertEquals(FrameChoice.WAIT, choose(drawn = 50, frame = 45, now = 60))
+        assertEquals(FrameChoice.CLEAN, choose(drawn = 50, frame = 45, now = 170))
     }
 
     @Test
-    fun `an older frame is never clean, however long ago the change was`() {
-        assertEquals(FrameChoice.WAIT, choose(drawn = 40, frame = 30, now = 400))
-        assertEquals(FrameChoice.WAIT, choose(drawn = 40, frame = null, now = 400))
-        assertEquals(FrameChoice.DOUBTFUL, choose(drawn = 40, frame = 30, now = 600))
+    fun `a frame from before the change was asked for is never clean`() {
+        assertEquals(FrameChoice.WAIT, choose(drawn = 50, frame = 5, now = 400))
+        assertEquals(FrameChoice.WAIT, choose(drawn = 50, frame = null, now = 400))
+        assertEquals(FrameChoice.DOUBTFUL, choose(drawn = 50, frame = 5, now = 610))
     }
 
     @Test
-    fun `a slow start waits for the drawing, up to the limit`() {
+    fun `without the drawing confirmed the frame is doubtful at the limit`() {
         assertEquals(FrameChoice.WAIT, choose(drawn = null, frame = 500, now = 550))
-        assertEquals(FrameChoice.DOUBTFUL, choose(drawn = null, frame = 500, now = 600))
-        assertEquals(FrameChoice.CLEAN, choose(drawn = 450, frame = 470, now = 560))
+        assertEquals(FrameChoice.DOUBTFUL, choose(drawn = null, frame = 500, now = 610))
+    }
+
+    @Test
+    fun `a late confirmation still gets its settle time`() {
+        assertEquals(FrameChoice.WAIT, choose(drawn = 580, frame = 570, now = 650))
+        assertEquals(FrameChoice.CLEAN, choose(drawn = 580, frame = 570, now = 700))
     }
 }
