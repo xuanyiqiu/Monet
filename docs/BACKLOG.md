@@ -85,5 +85,14 @@ Legend: `[ ]` todo · `[~] (branch)` in progress · `[x]` done. Work top-down wi
 - [ ] A-24 A cached translation is shared between users, so page text written to mislead the model could affect others. Decide: check the answer, or limit who shares it.
 - [ ] A-25 Exception text can still reach the logs through uvicorn before the first stream event, and in `jobs.py`.
 
+### Round 5: learning in the Lens (user feedback after v0.4.0)
+- [x] A-26 Word meanings and expression explanations in the line stream (`glosses: true`, contract 0.3.0), in the target language, written after the translations and cached apart from them.
+- [x] F-38 Lens card: optional details (pinyin, word meanings, expressions), preloaded with the translation; opening them asks for nothing.
+- [x] F-39 The bubble follows the finger; Settings and the Lens pill redesigned with compact controls.
+- [ ] F-40 Lens: the last word of a paragraph is sometimes left out of its box and its translation. AC: a real frame as fixture.
+- [ ] F-41 Lens select mode still waits a fixed 250 ms after hiding the pill, so a slow phone could capture it (reading was fixed in F-38). AC: same wait as `awaitCleanFrame`.
+- [ ] F-42 Lens details: long meanings break inside a word or are cut ("directament/e"). AC: previews with long Spanish meanings.
+- [ ] F-43 Lens: ask once more by itself when the active lines come back empty after a model stall, instead of only showing Try again. AC: unit test; no loop.
+
 ## Later
 - Notebook + spaced repetition, accounts sync, offline pinyin, EPUB/images, scanned-PDF OCR.
