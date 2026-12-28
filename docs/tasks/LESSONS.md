@@ -47,3 +47,4 @@ One line per task: what the worker got wrong or what slowed it, and the spec gap
 - A-26 · Expression meanings came from the dictionaries, in English or Chinese, and nobody noticed until a Spanish screen was tested. → Test with the user's own target language first.
 - F-38 · Unit tests were green while the card flickered and the Lens read its own menu; filming frames on the emulator showed both. → For overlay windows, ask for a device check before calling it done.
 - F-38 speed check · The test swipe started on the open card instead of the page and showed a false slowdown. → Check what the gesture touches before trusting a comparison.
+- F-44 · A late fix was checked for the bug it fixed, not for reading twice, and shipped in 0.5.0. → After any change to capture or timing, count the reads per start in the log before a release, on the release build.
