@@ -45,6 +45,20 @@ class ScreenReaderTest {
     private val article = page(paragraphs = 16)
 
     @Test
+    fun `nothing is reused from where one of our windows was in that frame`() {
+        val window = SelRect(0, 200, SIZE.width, 320)
+        val reader = ScreenReader()
+        // The window was in the frame, and its zone was not trusted.
+        reader.run(article, 0, render(article, 0, window), listOf(window))
+        val next = reader.run(article, 0)
+
+        val under = fakeOcr(article, 0, CONTENT).filter { it.bottom > window.top && it.top < window.bottom }
+        assertTrue(under.isNotEmpty())
+        under.forEach { line -> assertTrue("$line was reused", next.strips.any { line in it }) }
+        assertMatchesFullRead(article, 0, next.result.lines)
+    }
+
+    @Test
     fun `scrolling reuses lines, at whole and fractional capture offsets, both ways`() {
         // 300, 301, 302 screen px are 200, 200.67 and 201.33 capture rows.
         for ((from, to) in listOf(0 to 300, 0 to 301, 0 to 302, 600 to 299, 600 to 301, 0 to 97)) {

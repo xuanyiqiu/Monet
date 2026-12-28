@@ -119,6 +119,7 @@ class LensService : Service() {
             ownRegions = ::controlRegions,
             ownZones = ::controlZones,
             prepareCapture = ::collapseForCapture,
+            bubble = { bubbleView },
             raiseBubble = ::raiseBubble,
             onOpenDetail = { text -> detail.open(text) },
             onNeedCapture = { requestCapture(then = { reading.start() }) },

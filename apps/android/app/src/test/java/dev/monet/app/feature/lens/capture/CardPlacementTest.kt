@@ -78,6 +78,17 @@ class CardPlacementTest {
     }
 
     @Test
+    fun `the open card leaves a gap to the highlight when there is room for one`() {
+        fun gapped(highlight: SelRect) = openCardSlot(
+            highlight, 2400, topInset = 63, bottomInset = 126, margin = 31,
+            maxHeight = 1200, minHeight = 472, fallbackHeight = 840, gap = 21,
+        )
+        assertEquals(CardSlot(false, 1105 - 21), gapped(SelRect(40, 750, 1000, 1138)))
+        // Room for the smallest card but not for the gap too: the room is used as it is.
+        assertEquals(CardSlot(false, 480), gapped(SelRect(0, 100, 900, 1763)))
+    }
+
+    @Test
     fun `card opacity never drops below what keeps the text readable`() {
         val floor = minCardAlpha(INK_LIGHT_THEME)
         assertTrue(floor in 0.5f..0.9f)

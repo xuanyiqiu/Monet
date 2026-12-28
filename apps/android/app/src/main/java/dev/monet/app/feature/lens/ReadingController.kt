@@ -21,6 +21,9 @@ import dev.monet.app.feature.lens.capture.openCardSlot
 import dev.monet.app.feature.lens.capture.highlightOf
 import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.feature.lens.capture.CaptureHold
+import dev.monet.app.feature.lens.capture.FRAME_LIMIT_NANOS
+import dev.monet.app.feature.lens.capture.FrameChoice
+import dev.monet.app.feature.lens.capture.chooseFrame
 import dev.monet.app.feature.lens.capture.CaptureSize
 import dev.monet.app.feature.lens.capture.DETACH_WHEN_IDLE
 import dev.monet.app.feature.lens.capture.FrameGate
@@ -62,6 +65,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import dev.monet.app.R
 
 /**
@@ -81,6 +85,8 @@ internal class ReadingController(
     private val ownZones: () -> List<SelRect>,
     /** Gets the Lens's controls out of the way of a capture; true when that changed the screen. */
     private val prepareCapture: () -> Boolean,
+    /** The bubble's window, which stays drawn while ours are hidden. */
+    private val bubble: () -> View?,
     /** Re-stacks the bubble above windows added after it, so it stays reachable. */
     private val raiseBubble: () -> Unit,
     private val onOpenDetail: (String) -> Unit,
@@ -124,6 +130,8 @@ internal class ReadingController(
     private var hidden = false
     private var following = true
     private var readJob: Job? = null
+    /** A second read owed after one that could not be sure of its frame. */
+    private var rereadJob: Job? = null
     private var tickJob: Job? = null
     private var recheckJob: Job? = null
 
@@ -160,6 +168,7 @@ internal class ReadingController(
 
     fun stop() {
         readJob?.cancel()
+        rereadJob?.cancel()
         translator.cancelAll()
         tickJob?.cancel()
         tickJob = null
@@ -262,7 +271,8 @@ internal class ReadingController(
                 "ocr=${ocrNanos / 1_000_000}ms card=${shownMs?.let { "${it}ms" } ?: "-"}"
     }
 
-    private fun read(fresh: Boolean) {
+    /** [retryDoubtful]: read once more if this one cannot get a frame it is sure of. */
+    private fun read(fresh: Boolean, retryDoubtful: Boolean = true) {
         val cap = capturer()
         if (cap == null) {
             onNeedCapture()
@@ -271,15 +281,19 @@ internal class ReadingController(
         cap.onFrame = ::onFrame
         if (hold == null) hold = cap.acquire()
         readJob?.cancel()
+        rereadJob?.cancel()
         readJob = host.scope.launch {
             val stats = ReadStats()
+            // Where our windows are before they are put away.
+            val before = ownZones() + cardRegion()
             val controlsMoved = prepareCapture()
             val overlaysWereVisible = isReading && !hidden
             setHidden(true)
             // Our own windows are part of what gets captured: wait for a frame without them.
-            if (controlsMoved || overlaysWereVisible) delay(CLEAR_FRAME_MS)
+            val doubtful = (controlsMoved || overlaysWereVisible) && !awaitCleanFrame(cap)
             // Window geometry is read here, on Main; the heavy part below only does pixel work.
-            val regions = ownRegions() + cardRegion()
+            // Without a frame known to be clean, whatever is where they were is not page content.
+            val regions = ownRegions() + cardRegion() + if (doubtful) before else emptyList()
             val contentTop = host.statusBarPx()
             val navBar = host.navigationBarPx()
             val topBand = contentTop + host.px(TOOLBAR_HEIGHT_DP.dp)
@@ -319,6 +333,7 @@ internal class ReadingController(
                 val units = analysis.units
                 if (shownEarly) {
                     append(units)
+                    if (doubtful && retryDoubtful) rereadSoon()
                     return@launch
                 }
                 if (fresh && units.isEmpty()) {
@@ -329,6 +344,7 @@ internal class ReadingController(
                 markPrevious()
                 show(units, fresh, complete = true, dy = stats.dy)
                 stats.shown()
+                if (doubtful && retryDoubtful) rereadSoon()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -340,6 +356,27 @@ internal class ReadingController(
             } finally {
                 if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, stats.toString())
             }
+        }
+    }
+
+    /** Waits for a frame composed after our windows were put away; false if none came in time. */
+    private suspend fun awaitCleanFrame(cap: ScreenCapturer): Boolean {
+        val started = System.nanoTime()
+        val drawnAt = withTimeoutOrNull(FRAME_LIMIT_NANOS / 1_000_000) { awaitWindowsDrawn(bubble()) }
+        while (true) {
+            when (chooseFrame(drawnAt, cap.frameAtNanos, System.nanoTime(), started)) {
+                FrameChoice.CLEAN -> return true
+                FrameChoice.DOUBTFUL -> return false
+                FrameChoice.WAIT -> delay(FRAME_POLL_MS)
+            }
+        }
+    }
+
+    /** What was left out for being under our windows is looked at once more. */
+    private fun rereadSoon() {
+        rereadJob = host.scope.launch {
+            delay(RECHECK_MS)
+            if (isReading && !paused && following && !reread.pending) read(fresh = false, retryDoubtful = false)
         }
     }
 
@@ -729,6 +766,7 @@ internal class ReadingController(
         val closedMax = (height * CARD_MAX_HEIGHT_FRACTION).toInt()
         val slot = if (state.detailsOpen) {
             openCardSlot(
+                gap = host.px(CARD_GAP),
                 // The highlight reaches a little past the text.
                 highlight = highlightOf(boxes, around = host.px(HIGHLIGHT_INFLATE) + host.px(HIGHLIGHT_EDGE)),
                 screenHeight = height,
@@ -793,7 +831,8 @@ internal class ReadingController(
         const val TICK_MS = 100L
         const val RECHECK_MS = 500L
         val HIGHLIGHT_EDGE = 2.dp
-        const val CLEAR_FRAME_MS = 200L
+        const val FRAME_POLL_MS = 16L
+        val CARD_GAP = Spacing.x2
         // After re-attaching an idle display the first frame can take a moment.
         const val FRAME_ATTEMPTS = 14
         const val FRAME_RETRY_MS = 100L

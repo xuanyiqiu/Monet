@@ -11,6 +11,7 @@ import dev.monet.app.feature.detail.UnderlineStyle
 import dev.monet.app.feature.detail.underlineByToken
 import dev.monet.app.feature.lens.expressionText
 import dev.monet.app.feature.lens.showsGlosses
+import dev.monet.app.feature.lens.showsWords
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -75,6 +76,15 @@ class PackedDetailsTest {
         assertNull(expressionText(expression, awaiting = true))
         assertEquals("greatest", expressionText(expression, awaiting = false))
         assertEquals("el mejor", expressionText(expression.copy(explanation = "el mejor"), awaiting = true))
+    }
+
+    @Test
+    fun `words with no reading and no meaning are not listed`() {
+        val bare = listOf(Token("hola", TokenKind.WORD))
+        assertFalse(showsWords(hasReadings = false, bare, awaiting = false))
+        assertTrue(showsWords(hasReadings = false, bare, awaiting = true))
+        assertTrue(showsWords(hasReadings = true, bare, awaiting = false))
+        assertTrue(showsWords(hasReadings = false, listOf(Token("hola", TokenKind.WORD, gloss = "hi")), awaiting = false))
     }
 
     @Test

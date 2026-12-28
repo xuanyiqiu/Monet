@@ -77,6 +77,7 @@ import dev.monet.app.core.data.lines.PackedDetails
 import dev.monet.app.core.network.FakeMonetApi
 import dev.monet.app.core.network.Lang
 import dev.monet.app.core.network.LineAnnotation
+import dev.monet.app.core.network.Token
 import dev.monet.app.core.settings.PinyinStyle
 import dev.monet.app.feature.detail.Breakdown
 import dev.monet.app.feature.detail.BreakdownLook
@@ -277,7 +278,8 @@ private fun CardDetails(
         if (line.awaitingGlosses || !fits) 2 else 1
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Spacing.x2)) {
-        Breakdown(
+        // A line already in the target language has nothing to say under its words.
+        if (showsWords(hasReadings, details.tokens, line.awaitingGlosses)) Breakdown(
             details.tokens,
             details.lang,
             style,
@@ -295,6 +297,10 @@ private fun CardDetails(
         details.expressions.forEach { ExpressionRow(it, scale, line.awaitingGlosses) }
     }
 }
+
+/** The breakdown says something: there are readings, or meanings, or meanings still to come. */
+internal fun showsWords(hasReadings: Boolean, tokens: List<Token>, awaiting: Boolean): Boolean =
+    hasReadings || awaiting || tokens.any { it.gloss != null }
 
 /** Room for meanings is kept while they may come, and given up when they will not. */
 internal fun showsGlosses(details: PackedDetails, awaiting: Boolean): Boolean = details.glossed || awaiting

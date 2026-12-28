@@ -37,10 +37,16 @@ fun openCardSlot(
     maxHeight: Int,
     minHeight: Int,
     fallbackHeight: Int,
+    /** Space left between the card and the highlight, when there is room for it. */
+    gap: Int = 0,
 ): CardSlot {
     if (highlight == null) return CardSlot(atTop = false, maxHeight)
-    val below = screenHeight - bottomInset - margin - highlight.bottom
-    val above = highlight.top - topInset - margin
+    var below = screenHeight - bottomInset - margin - highlight.bottom
+    var above = highlight.top - topInset - margin
+    if (max(below, above) - gap >= minHeight) {
+        below -= gap
+        above -= gap
+    }
     return when {
         below >= maxHeight -> CardSlot(false, maxHeight)
         above >= maxHeight -> CardSlot(true, maxHeight)
