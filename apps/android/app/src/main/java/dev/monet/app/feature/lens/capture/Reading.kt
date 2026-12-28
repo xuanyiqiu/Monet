@@ -139,6 +139,23 @@ fun keptStep(previous: ReadingUnit, units: List<ReadingUnit>): Int? {
     return index.takeIf { it >= 0 }
 }
 
+/**
+ * What a page that did not scroll holds, when [read] could not see into [zones]: the units of
+ * [previous] lying there stay, in place of whatever was made of what is left of them, in reading
+ * order.
+ */
+fun keepHidden(previous: List<ReadingUnit>, read: List<ReadingUnit>, zones: List<SelRect>): List<ReadingUnit> {
+    fun touches(a: SelRect, b: SelRect) = a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    val hidden = previous.filter { unit -> zones.any { touches(unit.bounds, it) } }
+    if (hidden.isEmpty()) return read
+    val merged = read.filterNot { unit -> hidden.any { overlapsMostly(unit.bounds, it.bounds) } }.toMutableList()
+    for (unit in hidden) {
+        val after = merged.indexOfFirst { it.bounds.top > unit.bounds.top }
+        merged.add(if (after < 0) merged.size else after, unit)
+    }
+    return merged.mapIndexed { i, unit -> unit.copy(id = "u$i") }
+}
+
 /** Half of the smaller box lies in the other. */
 private fun overlapsMostly(a: SelRect, b: SelRect): Boolean {
     val width = min(a.right, b.right) - max(a.left, b.left)

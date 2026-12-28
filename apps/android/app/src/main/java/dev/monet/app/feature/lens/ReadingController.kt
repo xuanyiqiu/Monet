@@ -54,6 +54,7 @@ import dev.monet.app.feature.lens.capture.groupIntoBlocks
 import dev.monet.app.feature.lens.capture.interfaceUnitIds
 import dev.monet.app.feature.lens.capture.isReadable
 import dev.monet.app.feature.lens.capture.keptStep
+import dev.monet.app.feature.lens.capture.keepHidden
 import dev.monet.app.feature.lens.capture.reanchorIndex
 import dev.monet.app.ui.theme.Spacing
 import kotlin.coroutines.cancellation.CancellationException
@@ -192,7 +193,8 @@ internal class ReadingController(
         val state = ui ?: return
         ui = state.copy(session = if (forward) state.session.next() else state.session.prev())
         cardView?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        if (hidden && !reread.pending) setHidden(false)
+        // Not under a read: the card would be in the frame it is about to take.
+        if (hidden && !reread.pending && readJob?.isActive != true) setHidden(false)
         publish()
         requestTranslations()
     }
@@ -286,11 +288,12 @@ internal class ReadingController(
             val stats = ReadStats()
             // Where our windows are before they are put away.
             val before = ownZones() + cardRegion()
+            val requestedAt = System.nanoTime()
             val controlsMoved = prepareCapture()
             val overlaysWereVisible = isReading && !hidden
             setHidden(true)
             // Our own windows are part of what gets captured: wait for a frame without them.
-            val doubtful = (controlsMoved || overlaysWereVisible) && !awaitCleanFrame(cap)
+            val doubtful = (controlsMoved || overlaysWereVisible) && !awaitCleanFrame(cap, requestedAt)
             // Window geometry is read here, on Main; the heavy part below only does pixel work.
             // Without a frame known to be clean, whatever is where they were is not page content.
             val regions = ownRegions() + cardRegion() + if (doubtful) before else emptyList()
@@ -312,7 +315,9 @@ internal class ReadingController(
                     analyse(cap, regions, contentTop, navBar, topBand, stats) { units, knownTexts, probe ->
                         withContext(Dispatchers.Main.immediate) {
                             markPrevious()
-                            val would = !shownEarly && show(units, fresh, complete = false, dy = stats.dy, knownTexts = knownTexts, probe = probe)
+                            // A doubtful read of a still page is shown whole, with what it could not see.
+                            val wait = doubtful && !fresh && stats.dy == 0 && ui != null
+                            val would = !wait && !shownEarly && show(units, fresh, complete = false, dy = stats.dy, knownTexts = knownTexts, probe = probe)
                             if (would && !probe) {
                                 shownEarly = true
                                 stats.shown()
@@ -330,7 +335,13 @@ internal class ReadingController(
                     releaseCaptureIfIdle()
                     return@launch
                 }
-                val units = analysis.units
+                // A page that did not scroll loses nothing to the areas this read could not trust.
+                val previous = ui
+                val units = if (doubtful && !fresh && stats.dy == 0 && previous != null) {
+                    keepHidden(previous.session.units, analysis.units, before)
+                } else {
+                    analysis.units
+                }
                 if (shownEarly) {
                     append(units)
                     if (doubtful && retryDoubtful) rereadSoon()
@@ -360,11 +371,10 @@ internal class ReadingController(
     }
 
     /** Waits for a frame composed after our windows were put away; false if none came in time. */
-    private suspend fun awaitCleanFrame(cap: ScreenCapturer): Boolean {
-        val started = System.nanoTime()
+    private suspend fun awaitCleanFrame(cap: ScreenCapturer, requestedAt: Long): Boolean {
         val drawnAt = withTimeoutOrNull(FRAME_LIMIT_NANOS / 1_000_000) { awaitWindowsDrawn(bubble()) }
         while (true) {
-            when (chooseFrame(drawnAt, cap.frameAtNanos, System.nanoTime(), started)) {
+            when (chooseFrame(drawnAt, cap.frameAtNanos, System.nanoTime(), requestedAt)) {
                 FrameChoice.CLEAN -> return true
                 FrameChoice.DOUBTFUL -> return false
                 FrameChoice.WAIT -> delay(FRAME_POLL_MS)

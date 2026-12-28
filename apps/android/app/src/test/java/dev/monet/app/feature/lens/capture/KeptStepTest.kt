@@ -17,6 +17,25 @@ class KeptStepTest {
     )
 
     @Test
+    fun `a doubtful read under the open card keeps every unit`() {
+        val card = SelRect(36, 1043, 1044, 2243)
+        val before = listOf(unit(0, "one", 300), unit(1, "two", 700), unit(2, "three", 1100), unit(3, "four", 1500), unit(4, "five", 2300))
+        // Only what is above and below the card was read, and the ids start again.
+        val read = listOf(unit(0, "one", 300), unit(1, "two", 700), unit(2, "five", 2300))
+        val merged = keepHidden(before, read, listOf(card))
+        assertEquals(listOf("one", "two", "three", "four", "five"), merged.map { it.text })
+        assertEquals(listOf("u0", "u1", "u2", "u3", "u4"), merged.map { it.id })
+    }
+
+    @Test
+    fun `a unit partly under a zone replaces what was read of its rest, once`() {
+        val whole = unit(0, "first line second line", 1000, bottom = 1100)
+        val cut = unit(0, "first line", 1000, bottom = 1040)
+        val merged = keepHidden(listOf(whole), listOf(cut), listOf(SelRect(0, 1043, 1080, 2243)))
+        assertEquals(listOf("first line second line"), merged.map { it.text })
+    }
+
+    @Test
     fun `the same page read again keeps its step`() {
         assertEquals(2, keptStep(previous, page))
     }
