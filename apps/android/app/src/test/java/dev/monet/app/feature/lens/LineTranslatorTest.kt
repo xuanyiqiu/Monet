@@ -5,15 +5,19 @@ import dev.monet.app.core.data.lines.JdbcSqlDb
 import dev.monet.app.core.data.lines.LineDisk
 import dev.monet.app.core.data.lines.LineIndex
 import dev.monet.app.core.data.lines.LineValue
+import dev.monet.app.core.data.lines.PackedDetails
 import dev.monet.app.core.network.AnnotateLinesRequest
 import dev.monet.app.core.network.AnnotateLinesResponse
 import dev.monet.app.core.network.ApiException
 import dev.monet.app.core.network.FakeMonetApi
 import dev.monet.app.core.network.Lang
 import dev.monet.app.core.network.LineAnnotation
+import dev.monet.app.core.network.LineEvent
 import dev.monet.app.core.network.MonetApi
 import dev.monet.app.core.network.Problem
 import dev.monet.app.core.network.SourceLang
+import dev.monet.app.core.network.Token
+import dev.monet.app.core.network.TokenKind
 import dev.monet.app.core.ui.uiText
 import dev.monet.app.feature.lens.capture.ReadingSession
 import dev.monet.app.feature.lens.capture.ReadingUnit
@@ -48,7 +52,7 @@ class LineTranslatorTest {
 
     /** One streamed request; the test feeds its lines. */
     private class Stream(val request: AnnotateLinesRequest) {
-        val events = Channel<LineAnnotation>(Channel.UNLIMITED)
+        val events = Channel<LineEvent>(Channel.UNLIMITED)
         var cancelled = false
         var open = true
         val texts get() = request.lines.map { it.text }
@@ -68,14 +72,14 @@ class LineTranslatorTest {
         var streamAttempts = 0
         var streamFailure: Exception? = null
 
-        override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineAnnotation> = flow {
+        override fun annotateLinesStream(request: AnnotateLinesRequest): Flow<LineEvent> = flow {
             streamAttempts++
             streamFailure?.let { throw it }
             streamStatus?.let { throw ApiException(Problem(title = "No", status = it)) }
             val stream = Stream(request)
             streams += stream
             try {
-                for (line in stream.events) emit(line)
+                for (event in stream.events) emit(event)
             } catch (e: CancellationException) {
                 stream.cancelled = true
                 throw e
@@ -129,7 +133,7 @@ class LineTranslatorTest {
             val s = api.streams[stream]
             texts.forEach { text ->
                 val id = s.request.lines.first { it.text == text }.id
-                s.events.trySend(translated(id, text, translation(text)))
+                s.events.trySend(LineEvent.Line(translated(id, text, translation(text))))
             }
             test.runCurrent()
         }
@@ -511,6 +515,161 @@ class LineTranslatorTest {
         assertTrue(api.calls.isEmpty())
         assertEquals(ChipText.Unavailable(dev.monet.app.core.ui.UiText.Raw("No")), chip("a"))
         assertFalse(support.isMissing(lang.server))
+    }
+
+    // ---- Word meanings -------------------------------------------------------------------------
+
+    private fun words(id: String, text: String) = LineAnnotation(
+        id, text, Lang.ZH, "en:$text",
+        listOf(Token(text, TokenKind.WORD, "hǎo", "hao3"), Token("。", TokenKind.PUNCT)),
+        emptyList(),
+    )
+
+    private fun Harness.sendWords(stream: Int, vararg texts: String) {
+        val s = api.streams[stream]
+        texts.forEach { text -> s.events.trySend(LineEvent.Line(words(s.id(text), text))) }
+        test.runCurrent()
+    }
+
+    private fun Stream.id(text: String) = request.lines.first { it.text == text }.id
+
+    private fun Harness.sendMeanings(stream: Int, text: String, meaning: String = "good") {
+        val s = api.streams[stream]
+        s.events.trySend(LineEvent.Glosses(s.id(text), listOf(meaning, null)))
+        test.runCurrent()
+    }
+
+    private fun Harness.shown(text: String) = chip(text) as ChipText.Text
+    private fun ChipText.Text.meaning() = details?.unpack()?.tokens?.first()?.gloss
+
+    @Test
+    fun `the meanings are asked for and join the line after its translation`() = run {
+        request(session(listOf("好")))
+        assertEquals(true, api.streams[0].request.glosses)
+        sendWords(0, "好")
+        assertTrue(shown("好").awaitingGlosses)
+        assertNull(shown("好").meaning())
+        assertEquals("hǎo", shown("好").details?.unpack()?.tokens?.first()?.pinyin)
+        settle()
+        val before = changes
+
+        sendMeanings(0, "好")
+        settle()
+        assertEquals(before + 1, changes)
+        assertEquals("good", shown("好").meaning())
+        assertFalse(shown("好").awaitingGlosses)
+        assertEquals("good", index.peek(lang.key("好"))?.details?.unpack()?.tokens?.first()?.gloss)
+    }
+
+    @Test
+    fun `a stream that finishes without meanings leaves nothing waiting and is not asked again`() = run {
+        request(session(listOf("好")))
+        sendWords(0, "好")
+        settle()
+        val before = changes
+        done(0)
+        assertEquals(before + 1, changes)
+        assertFalse(shown("好").awaitingGlosses)
+        now += 3_600_000
+        request()
+        assertEquals(1, api.streams.size)
+    }
+
+    @Test
+    fun `a stream that breaks after the translations fails nothing, and the meanings are asked for later`() = run {
+        request(session(listOf("好", "坏")))
+        sendWords(0, "好", "坏")
+        cut(0)
+        assertEquals("en:好", shown("好").value)
+        assertFalse(shown("好").awaitingGlosses)
+        request()
+        assertEquals(1, api.streams.size)
+
+        now += LineTranslator.RETRY_AFTER_MS
+        request()
+        assertEquals(listOf("好", "坏"), api.streams[1].texts)
+        // Still the translation we had, never loading.
+        assertEquals("en:好", shown("好").value)
+        sendWords(1, "好")
+        sendMeanings(1, "好")
+        assertEquals("good", shown("好").meaning())
+    }
+
+    @Test
+    fun `streams that only owe meanings do not count against the two in flight`() = run {
+        request(session(listOf("a")))
+        sendWords(0, "a")
+        request(session(listOf("b")))
+        sendWords(1, "b")
+        request(session(listOf("c")))
+        assertEquals(3, api.streams.size)
+        request(session(listOf("d")))
+        assertEquals(4, api.streams.size)
+        // The first two are left to finish; only the two without translations are limited.
+        assertFalse(api.streams[0].cancelled)
+        assertFalse(api.streams[1].cancelled)
+        sendMeanings(0, "a")
+        assertEquals("good", shown("a").meaning())
+    }
+
+    @Test
+    fun `no more than two streams are kept only for their meanings`() = run {
+        listOf("a", "b", "c").forEachIndexed { i, text ->
+            request(session(listOf(text)))
+            sendWords(i, text)
+        }
+        assertTrue(api.streams[0].cancelled)
+        assertFalse(api.streams[1].cancelled)
+        assertFalse(api.streams[2].cancelled)
+        // Dropped by us: its line may be asked for again at once.
+        request(session(listOf("a")))
+        assertEquals(listOf("a"), api.streams[3].texts)
+    }
+
+    @Test
+    fun `a line waiting for meanings is not asked for twice, and stop cancels its stream`() = run {
+        request(session(listOf("好")))
+        sendWords(0, "好")
+        request()
+        assertEquals(1, api.streams.size)
+        translator.cancelAll()
+        test.runCurrent()
+        assertTrue(api.streams[0].cancelled)
+    }
+
+    @Test
+    fun `a stale line answered again keeps its meanings until the new ones arrive`() = run {
+        val old = PackedDetails.of(words("0", "好"))!!.withGlosses(listOf("fine", null))
+        index.put(lang.key("好"), LineValue("old", null, now - LineIndex.FRESH_FOR_MS - 1, old))
+        request(session(listOf("好")))
+        sendWords(0, "好")
+        assertEquals("fine", shown("好").meaning())
+        sendMeanings(0, "好")
+        assertEquals("good", shown("好").meaning())
+    }
+
+    @Test
+    fun `meanings that do not match the words are dropped`() = run {
+        request(session(listOf("好")))
+        sendWords(0, "好")
+        val s = api.streams[0]
+        s.events.trySend(LineEvent.Glosses(s.id("好"), listOf("one")))
+        s.events.trySend(LineEvent.Glosses("nobody", listOf("one", null)))
+        done(0)
+        assertNull(shown("好").meaning())
+    }
+
+    @Test
+    fun `an older server without a stream is not asked for meanings, again or ever`() = run {
+        olderServer()
+        request(session(listOf("好")))
+        assertNull(api.calls[0].request.glosses)
+        api.calls[0].answer.complete(AnnotateLinesResponse(Lang.EN, listOf(words("0", "好"))))
+        settle()
+        assertFalse(shown("好").awaitingGlosses)
+        now += 3_600_000
+        request()
+        assertEquals(1, api.calls.size)
     }
 
     @Test

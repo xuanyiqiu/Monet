@@ -1,6 +1,8 @@
 package dev.monet.app.core.data.lines
 
+import dev.monet.app.core.network.FakeMonetApi
 import dev.monet.app.core.network.Lang
+import dev.monet.app.core.network.LineAnnotation
 import dev.monet.app.core.network.SourceLang
 import dev.monet.app.feature.detail.UnderlineStyle
 import java.io.File
@@ -230,6 +232,78 @@ class LineIndexTest {
         index.put(key(1), value("uno"))
         index.flush()
         assertEquals("uno", index.peek(key(1))?.translation)
+    }
+
+    private fun details(gloss: String? = null): PackedDetails {
+        val sample = FakeMonetApi.Samples.chengyu
+        val tokens = sample.tokens.map { it.copy(gloss = gloss) }
+        return PackedDetails.of(
+            LineAnnotation("0", sample.text, sample.sourceLang, sample.translation, tokens, sample.expressions),
+        )!!
+    }
+
+    @Test
+    fun `details survive a reopening and meanings can be added later`() = runTest {
+        val first = index()
+        first.put(key(1), value().copy(details = details()))
+        first.flush()
+        disks.forEach { it.close() }
+
+        val second = index()
+        second.load(listOf(key(1)))
+        val stored = second.peek(key(1))!!
+        assertEquals(details(), stored.details)
+        assertTrue(!stored.details!!.glossed)
+        second.put(key(1), stored.copy(details = stored.details!!.withGlosses(List(7) { "m$it" })))
+        second.flush()
+        disks.forEach { it.close() }
+
+        val third = index()
+        third.load(listOf(key(1)))
+        val words = third.peek(key(1))!!.details!!
+        assertTrue(words.glossed)
+        assertEquals("m3", words.unpack()!!.tokens[3].gloss)
+    }
+
+    @Test
+    fun `details are counted in both size limits`() = runTest {
+        val plain = value()
+        val full = plain.copy(details = details("meaning"))
+        val packed = full.details!!.encoded
+        assertTrue(LineIndex.sizeOf(full) >= LineIndex.sizeOf(plain) + packed.length * 2)
+        assertEquals(LineDisk.sizeOf(plain) + packed.toByteArray().size, LineDisk.sizeOf(full))
+
+        val disk = disk()
+        val index = index(disk, maxMemoryBytes = LineIndex.sizeOf(full) * 2)
+        repeat(3) { index.put(key(it), full) }
+        assertEquals(2, index.memoryCount)
+        index.flush()
+        assertEquals(LineDisk.sizeOf(full) * 3, disk.bytes)
+    }
+
+    @Test
+    fun `the table of the previous version is dropped and the cache starts again`() = runTest {
+        file.parentFile!!.mkdirs()
+        JdbcSqlDb(file).apply {
+            execute(
+                "CREATE TABLE lines (k TEXT PRIMARY KEY NOT NULL, translation TEXT NOT NULL, " +
+                    "hint TEXT, stored_at INTEGER NOT NULL, used_at INTEGER NOT NULL, bytes INTEGER NOT NULL) WITHOUT ROWID",
+            )
+            execute("CREATE INDEX lines_used ON lines (used_at, bytes)")
+            execute("INSERT INTO lines VALUES (?, 'old', NULL, 1, 1, 100)", listOf(key(1).hex))
+            close()
+        }
+        val errors = mutableListOf<Exception>()
+        val disk = LineDisk(file, { JdbcSqlDb(it, sql) }, onError = { errors += it }).also { disks += it }
+        assertTrue(disk.read(listOf(key(1))).isEmpty())
+        assertEquals(0, disk.rows)
+        disk.write(mapOf(key(2) to value().copy(details = details())), emptyList(), now)
+        assertEquals(details(), disk.read(listOf(key(2)))[key(2)]?.value?.details)
+        assertTrue(errors.isEmpty())
+        disk.close()
+
+        // Once is enough: the next opening keeps the lines.
+        assertEquals(1, disk().read(listOf(key(2))).size)
     }
 
     @Test

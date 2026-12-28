@@ -131,6 +131,7 @@ class AnnotateLinesRequest(_Model):
     source_lang: SourceLang = SourceLang.auto
     target_lang: Lang
     context: AnnotationContext | None = None
+    glosses: bool = False  # annotate/lines/stream only
 
 
 class LineAnnotation(_Model):
@@ -142,9 +143,16 @@ class LineAnnotation(_Model):
     expressions: list[Expression]
 
 
+class LineGlosses(_Model):
+    id: str
+    glosses: list[str | None]
+    expressions: list[str | None] = Field(default_factory=list)
+
+
 class LineStreamEvent(_Model):
-    type: Literal["line", "done"]
+    type: Literal["line", "glosses", "done"]
     line: LineAnnotation | None = None
+    glosses: LineGlosses | None = None
 
 
 class AnnotateLinesResponse(_Model):

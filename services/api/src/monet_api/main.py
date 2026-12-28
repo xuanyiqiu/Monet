@@ -109,6 +109,7 @@ def create_app(settings: Settings | None = None, llm: LLMProvider | None = None)
         stall_s=settings.llm_stream_stall_s,
         deadline_s=settings.llm_deadline_fast_s or 30.0,
         max_calls=settings.llm_stream_max_calls,
+        gloss_s=settings.llm_stream_gloss_s,
         on_hedge=lambda kind: metrics.inc("monet_llm_hedges_total", kind=kind),
     )
     app.state.annotator = Annotator(

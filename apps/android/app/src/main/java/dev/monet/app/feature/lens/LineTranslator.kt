@@ -4,12 +4,14 @@ import dev.monet.app.R
 import dev.monet.app.core.data.lines.LineIndex
 import dev.monet.app.core.data.lines.LineKey
 import dev.monet.app.core.data.lines.LineValue
+import dev.monet.app.core.data.lines.PackedDetails
 import dev.monet.app.core.data.lines.lineKey
 import dev.monet.app.core.network.AnnotateLinesRequest
 import dev.monet.app.core.network.AnnotationContext
 import dev.monet.app.core.network.ApiException
 import dev.monet.app.core.network.Lang
 import dev.monet.app.core.network.LineAnnotation
+import dev.monet.app.core.network.LineEvent
 import dev.monet.app.core.network.LineInput
 import dev.monet.app.core.network.MonetApi
 import dev.monet.app.core.network.SourceLang
@@ -60,6 +62,9 @@ internal fun isCutOff(unit: ReadingUnit, contentBottom: Int): Boolean {
  * each line is stored and shown as soon as it arrives. A server without the streaming endpoint is
  * asked in small batches instead: the active units, then the next step's.
  *
+ * A streamed request also asks what each word means. Those meanings follow the translations, and a
+ * stream that only owes them neither counts against the limit nor leaves a line loading.
+ *
  * At most [MAX_IN_FLIGHT] requests run at once. Answers are found again by the text's key, never by
  * position, so they survive scrolls, rebuilt units and a change of language.
  *
@@ -89,8 +94,14 @@ internal class LineTranslator(
     ) {
         /** Request id to line, for the lines not answered yet. Ids mean nothing outside this request. */
         val pending = LinkedHashMap<String, Line>().apply { lines.forEachIndexed { i, line -> put("$i", line) } }
+
+        /** Request id to translated line, for the word meanings not received yet. */
+        val owed = LinkedHashMap<String, Owed>()
         var job: Job? = null
     }
+
+    /** [value] is what was stored for the line, in case memory drops it before its meanings arrive. */
+    private class Owed(val key: LineKey, val value: LineValue)
 
     private class Failure(val note: UiText?, val at: Long)
 
@@ -98,6 +109,15 @@ internal class LineTranslator(
 
     private val queue = ArrayDeque<Batch>()
     private val inFlight = mutableListOf<Batch>()
+
+    /** Streams with every translation in, still sending meanings. */
+    private val glossing = mutableListOf<Batch>()
+
+    /**
+     * When a line that has its translation and no meanings may be asked for again for their sake:
+     * never, after a stream that finished without them.
+     */
+    private val glossRetryAt = LinkedHashMap<LineKey, Long>()
 
     /** Kept in memory only; a line that is loading is one in [queue] or [inFlight]. */
     private val failed = LinkedHashMap<LineKey, Failure>()
@@ -109,7 +129,9 @@ internal class LineTranslator(
     fun chip(text: String, lang: LineLang): ChipText {
         val key = lang.key(text)
         // An old translation shows at once, and stays if asking again fails.
-        index.peek(key)?.let { return it.toChip() }
+        index.peek(key)?.let {
+            return ChipText.Text(it.translation, it.hint, it.details, awaitingGlosses = it.details?.glossed == false && awaitsGlosses(key))
+        }
         if (isOnItsWay(key)) return ChipText.Loading
         failed[key]?.let { return ChipText.Unavailable(it.note) }
         // The index was cleared (sign out) under this screen: nothing is coming for this line.
@@ -145,7 +167,7 @@ internal class LineTranslator(
         turn++
         screen = null
         queue.clear()
-        inFlight.toList().forEach(::cancel)
+        (inFlight + glossing).forEach(::cancel)
         publishJob?.cancel()
         index.pin(emptySet())
     }
@@ -154,7 +176,7 @@ internal class LineTranslator(
         val now = screen ?: return
         val (session, lang) = now.session to now.lang
         queue.clear()
-        inFlight.filter { isCleared(it.generation) }.forEach(::cancel)
+        (inFlight + glossing).filter { isCleared(it.generation) }.forEach(::cancel)
         // A screen read before a sign-out is not asked for again.
         if (isCleared(now.generation)) return publishNow()
         val streamed = !support.isMissing(lang.server)
@@ -207,25 +229,38 @@ internal class LineTranslator(
         val seen = HashSet<LineKey>()
         return (session.active.map { it to true } + rest.map { it to false }).mapNotNull { (unit, active) ->
             val key = now.lang.key(unit.text)
-            if (unit.text.isBlank() || !seen.add(key) || !needsRequest(key)) null else Line(key, unit.text, active)
+            if (unit.text.isBlank() || !seen.add(key) || !needsRequest(key, streamed)) null else Line(key, unit.text, active)
         }
     }
 
-    private fun needsRequest(key: LineKey): Boolean {
+    private fun needsRequest(key: LineKey, streamed: Boolean): Boolean {
         if (isOnItsWay(key)) return false
         val value = index.peek(key)
-        if (value != null && index.isFresh(value)) return false
+        if (value != null && index.isFresh(value)) {
+            // Stored without its meanings (the stream broke or was dropped): worth asking for them.
+            return streamed && value.details?.glossed == false && clock() >= (glossRetryAt[key] ?: 0L)
+        }
         val failure = failed[key] ?: return true
         return clock() - failure.at >= RETRY_AFTER_MS
     }
 
     private fun isOnItsWay(key: LineKey): Boolean =
-        inFlight.any { batch -> batch.pending.values.any { it.key == key } } ||
+        inFlight.any { batch -> batch.pending.values.any { it.key == key } || batch.owed.values.any { it.key == key } } ||
+            glossing.any { batch -> batch.owed.values.any { it.key == key } } ||
             queue.any { batch -> batch.lines.any { it.key == key } }
+
+    private fun awaitsGlosses(key: LineKey): Boolean =
+        (inFlight + glossing + queue).any { batch ->
+            batch.streamed && (batch.pending.values.any { it.key == key } || batch.owed.values.any { it.key == key })
+        }
 
     private fun cancel(batch: Batch) {
         // Removed here, not when the coroutine resumes: its lines may be asked for again right away.
         inFlight.remove(batch)
+        glossing.remove(batch)
+        // Dropped by us, not by the server: the meanings it owed may be asked for at once.
+        batch.pending.values.forEach { glossRetryAt.remove(it.key) }
+        batch.owed.values.forEach { glossRetryAt.remove(it.key) }
         batch.job?.cancel()
     }
 
@@ -234,6 +269,7 @@ internal class LineTranslator(
             val batch = queue.removeFirstOrNull() ?: return
             if (isCleared(batch.generation)) continue
             inFlight.add(batch)
+            if (batch.streamed) batch.pending.values.forEach { retryGlossesAt(it.key, clock() + RETRY_AFTER_MS) }
             // Lazy, so the job is known before anything runs, even on an immediate dispatcher.
             val job = scope.launch(start = CoroutineStart.LAZY) { send(batch) }
             batch.job = job
@@ -247,17 +283,24 @@ internal class LineTranslator(
             targetLang = batch.lang.target,
             sourceLang = batch.lang.source,
             context = AnnotationContext(surrounding = batch.surrounding, app = SCREEN_OCR_HINT),
+            glosses = if (batch.streamed) true else null,
         )
         try {
             if (batch.streamed) {
-                api.annotateLinesStream(request).collect { answer(batch, it) }
+                api.annotateLinesStream(request).collect { event ->
+                    when (event) {
+                        is LineEvent.Line -> answer(batch, event.line)
+                        is LineEvent.Glosses -> meanings(batch, event)
+                    }
+                }
             } else {
                 api.annotateLines(request).lines.forEach { answer(batch, it) }
             }
             // Anything the server skipped must not stay "loading" forever.
-            finish(batch, null)
+            finish(batch, null, done = true)
         } catch (e: CancellationException) {
             inFlight.remove(batch)
+            glossing.remove(batch)
             throw e
         } catch (e: ApiException) {
             if (batch.streamed && (e.status == 404 || e.status == 405)) {
@@ -271,34 +314,77 @@ internal class LineTranslator(
         }
     }
 
+    /** Signed out since it was sent: the answers are nobody's, so stop asking. */
+    private fun dropIfCleared(batch: Batch): Boolean {
+        if (!isCleared(batch.generation)) return false
+        cancel(batch)
+        pump()
+        publishSoon(batch.lines.map { it.key })
+        return true
+    }
+
     private fun answer(batch: Batch, answer: LineAnnotation) {
-        if (batch !in inFlight) return
-        if (isCleared(batch.generation)) {
-            // Signed out since it was sent: the answers are nobody's, so stop asking.
-            cancel(batch)
-            pump()
-            publishSoon(batch.lines.map { it.key })
-            return
-        }
+        if (batch !in inFlight || dropIfCleared(batch)) return
         val line = batch.pending.remove(answer.id) ?: return
         if (answer.translation.isBlank()) {
             fail(line, null)
         } else {
             failed.remove(line.key)
             val hint = answer.expressions.firstOrNull()?.kind?.underlineStyle()
+            val details = PackedDetails.of(answer)?.keepingGlosses(index.peek(line.key)?.details)
+            val value = LineValue(answer.translation, hint, clock(), details)
             // Stored under the pair it was asked for, on screen or not.
-            index.put(line.key, LineValue(answer.translation, hint, clock()), batch.generation)
+            index.put(line.key, value, batch.generation)
+            if (batch.streamed && details != null) batch.owed[answer.id] = Owed(line.key, value)
         }
         publishSoon(listOf(line.key))
+        // Only meanings left: the next request need not wait for them.
+        if (batch.pending.isEmpty() && batch.owed.isNotEmpty()) setAside(batch)
     }
 
-    /** The request is over; what is still pending failed. */
-    private fun finish(batch: Batch, note: UiText?) {
-        if (!inFlight.remove(batch)) return
+    private fun setAside(batch: Batch) {
+        inFlight.remove(batch)
+        glossing.add(batch)
+        if (glossing.size > MAX_GLOSSING) {
+            val onScreen = activeKeys()
+            val older = glossing.dropLast(1)
+            cancel(older.firstOrNull { b -> b.owed.values.none { it.key in onScreen } } ?: older.first())
+        }
+        pump()
+    }
+
+    private fun meanings(batch: Batch, event: LineEvent.Glosses) {
+        if (batch !in inFlight && batch !in glossing) return
+        if (dropIfCleared(batch)) return
+        val owed = batch.owed.remove(event.id) ?: return
+        // A later answer may have replaced what this stream stored; its own words must match then.
+        val current = index.peek(owed.key) ?: owed.value
+        val details = current.details?.withGlosses(event.glosses, event.expressions) ?: return
+        index.put(owed.key, current.copy(details = details), batch.generation)
+        glossRetryAt.remove(owed.key)
+        publishSoon(listOf(owed.key))
+    }
+
+    private fun retryGlossesAt(key: LineKey, at: Long) {
+        glossRetryAt.remove(key)
+        glossRetryAt[key] = at
+        while (glossRetryAt.size > MAX_GLOSS_RETRIES) glossRetryAt.remove(glossRetryAt.keys.first())
+    }
+
+    /**
+     * The request is over; what is still pending failed. Meanings still owed are simply not coming:
+     * with [done] the server has none, otherwise they may be asked for again later.
+     */
+    private fun finish(batch: Batch, note: UiText?, done: Boolean = false) {
+        if (!inFlight.remove(batch) && !glossing.remove(batch)) return
         val missing = batch.pending.values.toList()
         missing.forEach { fail(it, note) }
+        val without = batch.owed.values.map { it.key }
+        if (done) without.forEach { retryGlossesAt(it, Long.MAX_VALUE) }
+        batch.pending.clear()
+        batch.owed.clear()
         pump()
-        publishSoon(missing.map { it.key })
+        publishSoon(missing.map { it.key } + without)
     }
 
     private fun fallBack(batch: Batch) {
@@ -342,10 +428,10 @@ internal class LineTranslator(
         }
     }
 
-    private fun LineValue.toChip() = ChipText.Text(translation, hint)
-
     companion object {
         const val MAX_IN_FLIGHT = 2
+        const val MAX_GLOSSING = 2
+        const val MAX_GLOSS_RETRIES = 2_000
         const val MAX_STREAM_LINES = 50
         const val FIRST_BATCH_LINES = 4
         const val MAX_BATCH_LINES = 6

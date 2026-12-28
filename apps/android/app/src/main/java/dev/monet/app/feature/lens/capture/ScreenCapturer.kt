@@ -16,6 +16,9 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Display
 import java.nio.ByteBuffer
+import kotlin.math.abs
+
+private const val SAME_CLOCK_NANOS = 5_000_000_000L
 
 /**
  * When true the screen is only mirrored while a read or a selection needs it; the bubble alone costs
@@ -53,6 +56,7 @@ class ScreenCapturer(
     private val display: VirtualDisplay
     private var reader: ImageReader
     private var latest: Image? = null
+    private var latestAt = 0L
 
     @Volatile private var released = false
 
@@ -153,11 +157,21 @@ class ScreenCapturer(
                     }
                     latest?.close()
                     latest = image
+                    latestAt = composedAt(image.timestamp)
                     signature = signatureOf(image)
                 }
                 onFrame?.invoke(signature)
             }, frameHandler)
         }
+
+    /** When the newest frame was composed, on the System.nanoTime clock; null without one. */
+    val frameAtNanos: Long? get() = synchronized(lock) { if (latest == null) null else latestAt }
+
+    /** The image's own time, or the time of arrival on a device that stamps frames with another clock. */
+    private fun composedAt(timestamp: Long): Long {
+        val arrived = System.nanoTime()
+        return if (abs(arrived - timestamp) < SAME_CLOCK_NANOS) timestamp else arrived
+    }
 
     /** A [FrameGate.COLS] x [FrameGate.ROWS] grid of luma samples: enough to notice a scroll, cheap per frame. */
     private fun signatureOf(image: Image): ByteArray {

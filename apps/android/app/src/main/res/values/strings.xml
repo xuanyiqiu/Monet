@@ -22,6 +22,26 @@
     <string name="common_unreachable">Can\'t reach the server.</string>
     <string name="common_went_wrong">Something went wrong.</string>
     <string name="settings_title">Settings</string>
+    <string name="settings_group_languages">LANGUAGES</string>
+    <string name="settings_group_reading">READING</string>
+    <string name="settings_group_lens">LENS LOOK</string>
+    <string name="settings_group_voice">VOICE</string>
+    <string name="settings_group_appearance">APPEARANCE</string>
+    <string name="settings_from">From</string>
+    <string name="settings_into">Into</string>
+    <string name="settings_pinyin">Pinyin</string>
+    <string name="settings_opacity">Opacity when idle</string>
+    <string name="settings_text_size">Translation text size</string>
+    <string name="settings_speech_speed">Speech speed</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_version">Version</string>
+    <string name="settings_developer">Developer options</string>
+    <string name="settings_expanded">Expanded</string>
+    <string name="settings_collapsed">Collapsed</string>
+    <!-- The sample of the Lens preview: written in the language it shows, whatever the app speaks. -->
+    <string name="settings_preview_zh" translatable="false">今天天气真好。</string>
+    <string name="settings_preview_en" translatable="false">The weather is lovely today.</string>
+    <string name="settings_preview_es" translatable="false">Hoy hace un tiempo precioso.</string>
     <string name="home_intro">Paste or type text, or share it from any app.</string>
     <string name="home_input_hint">Text to explain</string>
     <string name="home_explain">Explain</string>
@@ -91,37 +111,23 @@
     <string name="onboarding_capture_body2">Monet reads the screen on your device. Only the text you choose to translate is sent to the server, never the image.</string>
     <string name="onboarding_try_title">Try it</string>
     <string name="onboarding_try_body">Tap any line to see how Monet explains it.</string>
-    <string name="settings_group_translate_into">TRANSLATE INTO</string>
-    <string name="settings_group_text_language">TEXT LANGUAGE</string>
-    <string name="settings_text_language_desc">Language of the text you read</string>
     <string name="settings_lang_auto">Auto</string>
-    <string name="settings_group_pinyin">PINYIN</string>
     <string name="settings_pinyin_tone_colors">Tone colors</string>
     <string name="settings_pinyin_tone_marks">Tone marks</string>
     <string name="settings_pinyin_numbers">Numbers</string>
     <string name="settings_pinyin_off">Off</string>
-    <string name="settings_group_lines">LINES PER STEP</string>
-    <string name="settings_lines_desc">Lines per step</string>
     <string name="settings_lines_all">All</string>
-    <string name="settings_group_opacity">OVERLAY OPACITY</string>
-    <string name="settings_opacity_desc">Overlay opacity when idle</string>
-    <string name="settings_group_chip_size">CHIP TEXT SIZE</string>
-    <string name="settings_chip_size_desc">Translation chip text size</string>
     <string name="settings_size_small">Small</string>
     <string name="settings_size_normal">Normal</string>
     <string name="settings_size_large">Large</string>
-    <string name="settings_group_speech">SPEECH SPEED</string>
-    <string name="settings_speech_desc">Speech speed</string>
     <string name="settings_speed_slow">Slow</string>
     <string name="settings_speed_normal">Normal</string>
     <string name="settings_speed_fast">Fast</string>
-    <string name="settings_group_theme">THEME</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
     <string name="settings_group_account">ACCOUNT</string>
     <string name="settings_sign_out">Sign out</string>
-    <string name="settings_group_developer">DEVELOPER</string>
     <string name="settings_sample_data">Use sample data (offline)</string>
     <string name="settings_server_url">Server URL</string>
     <string name="settings_access_token">Access token</string>
@@ -225,6 +231,7 @@
     <string name="lens_card_next">Next lines</string>
     <string name="lens_card_stop">Stop reading</string>
     <string name="lens_card_unavailable">Translation unavailable.</string>
+    <string name="lens_card_word_details">Words: reading and meaning</string>
     <string name="lens_card_open_details">Open details</string>
     <string name="lens_card_translation_expr">Translation, with an expression explained: %1$s</string>
     <string name="lens_card_translation">Translation: %1$s</string>

@@ -1,5 +1,7 @@
 package dev.monet.app.feature.lens
 
+import dev.monet.app.core.data.lines.PackedDetails
+import dev.monet.app.core.settings.PinyinStyle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,7 +21,14 @@ sealed interface ChipText {
     data object Loading : ChipText
 
     /** @param hint set when the line holds an idiom, meme or wordplay worth opening the details for. */
-    data class Text(val value: String, val hint: UnderlineStyle? = null) : ChipText
+    data class Text(
+        val value: String,
+        val hint: UnderlineStyle? = null,
+        /** The word-by-word breakdown, unpacked only when the card shows it. */
+        val details: PackedDetails? = null,
+        /** The meanings are still on their way: the card keeps room for them. */
+        val awaitingGlosses: Boolean = false,
+    ) : ChipText
 
     data class Unavailable(val note: UiText?) : ChipText
 }
@@ -32,6 +41,9 @@ data class ReadingUiState(
     val cardAlpha: Float = 0.9f,
     /** The user's text size preference for the card. */
     val textScale: Float = 1f,
+    /** The card shows each word's reading and meaning under the translation. */
+    val detailsOpen: Boolean = false,
+    val pinyinStyle: PinyinStyle = PinyinStyle.TONE_COLORS,
 )
 
 /** The original text stays readable under the highlight: a few pixels of room around the OCR box. */

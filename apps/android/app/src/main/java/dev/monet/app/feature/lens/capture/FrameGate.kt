@@ -78,6 +78,14 @@ class FrameGate(
         known = BooleanArray(signature.size) { !(it < hidden.size && (hidden[it] || tinted[it])) }
     }
 
+    /** Forgets the page: for when reading stops, so the next one does not start in an old movement. */
+    @Synchronized
+    fun reset() {
+        moving = false
+        baseline = null
+        last = null
+    }
+
     /** Stops following a movement, for when something of ours that covered the screen is gone. */
     @Synchronized
     fun resume(nowMs: Long) {

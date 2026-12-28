@@ -1,6 +1,8 @@
 """One streamed model call for a whole screen, answered line by line, with its own rules for hung calls.
 
-The model writes `number|translation`, one line per input line. Routing (order, cool-downs, deadline) is
+The model writes `number|translation`, one line per input line, and, when word meanings are wanted, a `==`
+row and then `number|word=meaning;...` rows, with `number+|expression|explanation` rows among them. The timers protect the translations; once those are over the
+meanings have their own limit, and failing to get them is never retried. Routing (order, cool-downs, deadline) is
 the fast chain's; what differs is that a stream shows it is alive long before it ends, so a second attempt
 starts on silence rather than on total time.
 """
@@ -22,18 +24,30 @@ from monet_api.llm.base import (
     describe_error,
 )
 from monet_api.llm.fallback import FallbackProvider
+from monet_api.llm.glosses import Explanation, is_meanings
 
 log = logging.getLogger(__name__)
 
 _ANSWER = re.compile(r"\s*(\d{1,6})\s*[|｜](.*)")
+# the `+` keeps it from ever reading as a translation or as word meanings
+_EXPLANATION = re.compile(r"\s*(\d{1,6})\s*\+\s*[|｜](.*)")
+_SEPARATOR = re.compile(r"\s*[=＝]{2,}\s*$")
 
 
 class LineParser:
     """`number|translation` lines out of text cut anywhere. Anything else (blank lines, code fences,
-    chatter) is ignored, and a line counts only once it is complete."""
+    chatter) is ignored, and a line counts only once it is complete.
 
-    def __init__(self) -> None:
+    With `words` ({number: the words to explain}), the rows after `==` are word meanings, returned by
+    `take_glosses`; so is any row before it that reads as the meanings of its line's words, in case the
+    model leaves the `==` out. `only_glosses`: there are no translations. A `number+|` row explains an
+    expression wherever it comes, and is returned with them as an `Explanation`."""
+
+    def __init__(self, *, words: dict[int, list[str]] | None = None, only_glosses: bool = False) -> None:
         self._tail = ""
+        self._words = words or {}
+        self.translated = only_glosses  # the translations are over, what follows are meanings
+        self._rows: list[tuple[int, str]] = []
 
     def feed(self, delta: str) -> list[tuple[int, str]]:
         *lines, self._tail = (self._tail + delta).split("\n")
@@ -44,11 +58,24 @@ class LineParser:
         line, self._tail = self._tail, ""
         return [a] if (a := self._answer(line)) else []
 
-    @staticmethod
-    def _answer(line: str) -> tuple[int, str] | None:
-        if (m := _ANSWER.match(line)) and (text := m.group(2).strip()):
-            return int(m.group(1)), text
-        return None
+    def take_glosses(self) -> list[tuple[int, str]]:
+        rows, self._rows = self._rows, []
+        return rows
+
+    def _answer(self, line: str) -> tuple[int, str] | None:
+        if self._words and _SEPARATOR.match(line):
+            self.translated = True
+            return None
+        if self._words and (m := _EXPLANATION.match(line)):
+            self._rows.append((int(m.group(1)), Explanation(m.group(2))))
+            return None
+        if not ((m := _ANSWER.match(line)) and (text := m.group(2).strip())):
+            return None
+        number = int(m.group(1))
+        if self.translated or (number in self._words and is_meanings(text, self._words[number])):
+            self._rows.append((number, text))
+            return None
+        return number, text
 
 
 @dataclass(slots=True)
@@ -60,6 +87,18 @@ class Job:
     whole: Callable[[list[int]], tuple[str, str]]
 
 
+@dataclass(slots=True)
+class Glosses:
+    """The word meanings wanted from a run, along with its translations or, with no translation left to
+    make, on their own."""
+
+    words: dict[int, list[str]]  # by line number; empty for a line that only has expressions to explain
+    deliver: Callable[[int, str], bool]  # a row; False: the line still wants some
+    translated: Callable[[], None]  # no more translations will come from this run
+    # a call ended normally: what these of its lines still lack, the model left out
+    finished: Callable[[frozenset[int]], None]
+
+
 @dataclass(eq=False, slots=True)
 class _Attempt:
     provider: LLMProvider
@@ -67,6 +106,7 @@ class _Attempt:
     heard: float  # last time it sent anything
     task: asyncio.Task | None = None
     delivered: int = 0
+    asked: frozenset[int] = frozenset()
 
 
 class LineStreamer:
@@ -82,6 +122,11 @@ class LineStreamer:
       nothing, only once.
     - Lines left out of an answer that ended cleanly are asked for once more, and then stay unanswered.
     - At most `max_calls` model calls per run.
+
+    With word meanings wanted, an attempt whose translations are over goes on writing them, and none of
+    the above touches it. Once every translation is delivered or given up, they get `gloss_s` more. An
+    error then only loses them: no retry, and no cool-down unless it is a 429. With no translation to make,
+    one call to one healthy model, or none.
     """
 
     def __init__(
@@ -92,6 +137,7 @@ class LineStreamer:
         stall_s: float = 2.0,
         deadline_s: float = 10.0,
         max_calls: int = 4,
+        gloss_s: float = 12.0,
         on_hedge: Callable[[str], None] | None = None,
     ) -> None:
         self.llm = llm
@@ -100,6 +146,7 @@ class LineStreamer:
         self.stall_s = stall_s
         self.deadline_s = deadline_s
         self.max_calls = max_calls
+        self.gloss_s = gloss_s
         self.on_hedge = on_hedge
         self._last_ok: dict[str, float] = {}
 
@@ -152,20 +199,25 @@ class LineStreamer:
             if isinstance(x, dict) and isinstance(x.get("translation"), str):
                 yield f"{x.get('id')}|{' '.join(x['translation'].split())}\n"
 
-    async def _pump(self, a: _Attempt, job: Job, wanted: list[int], events: asyncio.Queue) -> None:
-        parser = LineParser()
+    async def _pump(
+        self, a: _Attempt, job: Job, wanted: list[int], events: asyncio.Queue, parser: LineParser
+    ) -> None:
+        def put(lines: list[tuple[int, str]]) -> None:
+            # `translated` goes with the event: the parser runs ahead of whoever reads the queue
+            events.put_nowait((a, lines, parser.take_glosses(), parser.translated, False, None))
+
         error: LLMError | None = None
         try:
             async with aclosing(self._text(a.provider, job, wanted)) as deltas:
                 async for delta in deltas:
-                    events.put_nowait((a, parser.feed(delta), False, None))
-            events.put_nowait((a, parser.flush(), False, None))
+                    put(parser.feed(delta))
+            put(parser.flush())
         except LLMError as e:
             error = e
         except Exception as e:  # a provider bug must not leave the run waiting
             log.error("stream attempt failed: %s", describe_error(e))
             error = LLMError(type(e).__name__)
-        events.put_nowait((a, [], True, error))
+        events.put_nowait((a, [], [], parser.translated, True, error))
 
     def _log(self, a: _Attempt, wanted: int) -> None:
         """One line per attempt, however it ended, like the non-streamed ones."""
@@ -184,12 +236,20 @@ class LineStreamer:
 
     # ---------------------------------------------------------------- the run
 
-    async def run(self, job: Job, numbers: list[int], deliver: Callable[[int, str], Awaitable[None]]) -> None:
+    async def run(
+        self,
+        job: Job,
+        numbers: list[int],
+        deliver: Callable[[int, str], Awaitable[None]],
+        glosses: Glosses | None = None,
+    ) -> None:
         missing = dict.fromkeys(numbers)  # ordered set
+        unglossed = dict.fromkeys(glosses.words if glosses else ())
         order = self._order()
         untried = list(order)
         events: asyncio.Queue = asyncio.Queue()
-        running: list[_Attempt] = []
+        running: list[_Attempt] = []  # still translating
+        glossing: list[_Attempt] = []  # translations over, writing word meanings
         calls = 0
         hedged = retried = got_line = False
         asked_again = repeated_in_vain = False
@@ -202,12 +262,17 @@ class LineStreamer:
             calls += 1
             if p in untried:
                 untried.remove(p)
+            # the missing translations first, then lines that only lack meanings and nobody is writing
+            covered = frozenset().union(*(b.asked for b in glossing))
+            wanted = [*missing, *(n for n in unglossed if n not in missing and n not in covered)]
+            parser = LineParser(words=glosses.words if glosses else None, only_glosses=not missing)
             now = time.monotonic()
-            a = _Attempt(p, now, now)
+            a = _Attempt(p, now, now, asked=frozenset(wanted))
             with depth_scope("stream"):  # the task keeps this context: output cap
-                a.task = asyncio.create_task(self._pump(a, job, list(missing), events))
-            a.task.add_done_callback(lambda _, a=a, wanted=len(missing): self._log(a, wanted))
-            running.append(a)
+                a.task = asyncio.create_task(self._pump(a, job, wanted, events, parser))
+            a.task.add_done_callback(lambda _, a=a, count=len(missing): self._log(a, count))
+            (running if missing else glossing).append(a)
+            launched.append(a)
 
         def extra(target: tuple[LLMProvider, str] | None, why: str) -> None:
             if not target:
@@ -224,8 +289,33 @@ class LineStreamer:
                 self.on_hedge(kind)
             launch(provider)
 
+        def explain(rows: list[tuple[int, str]]) -> None:
+            for n, row in rows:
+                if n in unglossed and glosses.deliver(n, row):
+                    del unglossed[n]
+
+        def end_of_glosses(a: _Attempt, error: LLMError | None) -> None:
+            glossing.remove(a)
+            if isinstance(error, LLMRateLimited):
+                self._cool(a.provider, error)
+            if not error:
+                glosses.finished(a.asked)
+            else:
+                log.warning(
+                    "stream %s/%s lost word meanings: %s",
+                    a.provider.name,
+                    a.provider.model,
+                    str(error)[:160],
+                )
+
+        launched: list[_Attempt] = []
         start = time.monotonic()
-        launch(untried[0])
+        if missing:
+            launch(untried[0])
+        elif unglossed and (
+            p := next((q for q in order if self._ready(q) and hasattr(q, "stream_text")), None)
+        ):
+            launch(p)
         try:
             while missing and running:
                 hedge_at = stall_at = float("inf")
@@ -236,7 +326,7 @@ class LineStreamer:
                         stall_at = max(a.heard for a in running) + self.stall_s
                 end_at = start + deadline_s
                 try:
-                    a, lines, ended, error = await asyncio.wait_for(
+                    a, lines, rows, translated, ended, error = await asyncio.wait_for(
                         events.get(), max(0.0, min(hedge_at, stall_at, end_at) - time.monotonic())
                     )
                 except TimeoutError:
@@ -247,7 +337,7 @@ class LineStreamer:
                             hung = not a.delivered and now - a.started >= deadline_s / 2
                             if hung and not self._recent(a.provider):
                                 self._cool(a.provider, None)
-                        return
+                        break
                     if now >= hedge_at:
                         hedged = True
                         extra(self._repeat_or_next(running[-1].provider, untried), "has no first line")
@@ -257,6 +347,11 @@ class LineStreamer:
                             extra(self._repeat_or_next(running[-1].provider, untried), "stalled")
                         elif other := next((q for q in untried if self._ready(q)), None):
                             extra((other, "next"), "is still silent")
+                    continue
+                if a in glossing:  # asked again since for lines it left out
+                    explain(rows)
+                    if ended:
+                        end_of_glosses(a, error)
                     continue
                 if a not in running:
                     continue  # queued before it was cancelled
@@ -272,10 +367,17 @@ class LineStreamer:
                         running.remove(other_attempt)
                         other_attempt.task.cancel()
                     await deliver(n, text)
-                if not ended:
+                explain(rows)
+                # it moved on to the meanings: for the translations it is as if it had ended
+                moved_on = not ended and missing and translated
+                if not ended and not moved_on:
                     continue
                 running.remove(a)
+                if moved_on:
+                    glossing.append(a)
                 if error is None:
+                    if glosses and ended:
+                        glosses.finished(a.asked)
                     if missing and not asked_again and not running and calls < self.max_calls:
                         asked_again = True
                         healthy = [q for q in order if self._ready(q)]
@@ -301,8 +403,32 @@ class LineStreamer:
                         target = untried[0]  # all cooling: never give up untried
                 if target is not None:
                     launch(target)
+
+            if not glosses:
+                return
+            for a in list(running):  # past the deadline with lines missing: give that one up
+                running.remove(a)
+                if missing:
+                    a.task.cancel()
+                else:
+                    glossing.append(a)
+            glosses.translated()
+            end_at = time.monotonic() + self.gloss_s
+            while unglossed and glossing:
+                try:
+                    a, _, rows, _, ended, error = await asyncio.wait_for(
+                        events.get(), max(0.0, end_at - time.monotonic())
+                    )
+                except TimeoutError:
+                    log.warning("stream gave up on word meanings after %gs", self.gloss_s)
+                    return
+                if a not in glossing:
+                    continue
+                explain(rows)
+                if ended:
+                    end_of_glosses(a, error)
         finally:
-            tasks = [a.task for a in running]
+            tasks = [a.task for a in launched]
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

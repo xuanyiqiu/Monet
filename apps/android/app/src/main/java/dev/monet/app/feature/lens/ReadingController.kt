@@ -6,13 +6,24 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import dev.monet.app.BuildConfig
+import dev.monet.app.core.network.Lang
+import dev.monet.app.core.settings.PinyinStyle
 import dev.monet.app.core.settings.Settings
+import dev.monet.app.core.settings.TtsSpeed
+import dev.monet.app.feature.detail.Speaker
+import dev.monet.app.feature.lens.capture.CardSlot
+import dev.monet.app.feature.lens.capture.openCardSlot
+import dev.monet.app.feature.lens.capture.highlightOf
 import dev.monet.app.core.settings.readScrimAlpha
 import dev.monet.app.feature.lens.capture.CaptureHold
+import dev.monet.app.feature.lens.capture.FRAME_LIMIT_NANOS
+import dev.monet.app.feature.lens.capture.FrameChoice
+import dev.monet.app.feature.lens.capture.chooseFrame
 import dev.monet.app.feature.lens.capture.CaptureSize
 import dev.monet.app.feature.lens.capture.DETACH_WHEN_IDLE
 import dev.monet.app.feature.lens.capture.FrameGate
@@ -42,6 +53,7 @@ import dev.monet.app.feature.lens.capture.dropChrome
 import dev.monet.app.feature.lens.capture.groupIntoBlocks
 import dev.monet.app.feature.lens.capture.interfaceUnitIds
 import dev.monet.app.feature.lens.capture.isReadable
+import dev.monet.app.feature.lens.capture.keptStep
 import dev.monet.app.feature.lens.capture.reanchorIndex
 import dev.monet.app.ui.theme.Spacing
 import kotlin.coroutines.cancellation.CancellationException
@@ -53,6 +65,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import dev.monet.app.R
 
 /**
@@ -72,6 +85,8 @@ internal class ReadingController(
     private val ownZones: () -> List<SelRect>,
     /** Gets the Lens's controls out of the way of a capture; true when that changed the screen. */
     private val prepareCapture: () -> Boolean,
+    /** The bubble's window, which stays drawn while ours are hidden. */
+    private val bubble: () -> View?,
     /** Re-stacks the bubble above windows added after it, so it stays reachable. */
     private val raiseBubble: () -> Unit,
     private val onOpenDetail: (String) -> Unit,
@@ -97,18 +112,39 @@ internal class ReadingController(
     private var bandView: View? = null
     private var cardView: View? = null
     private var cardParams: WindowManager.LayoutParams? = null
-    private var cardIsAtTop = false
-    private var cardHeightPx = 0
+    private var cardIsAtTop by mutableStateOf(false)
+    /** The height of the card with the details closed, the one its placement goes by. */
+    private var closedCardHeightPx = 0
 
     private var ui by mutableStateOf<ReadingUiState?>(null)
     private var textScale = 1f
+    /** The card's word details: read with each new page, changed only by the card's own button. */
+    private var detailsOpen = false
+    private var pinyinStyle = PinyinStyle.TONE_COLORS
+    private var ttsSpeed = TtsSpeed.NORMAL
+    /** Made when details first open (the engine takes a moment), released with the reading. */
+    private var speaker: Speaker? = null
+    private var cardMaxPx by mutableIntStateOf(0)
     private var requestedAlpha = DEFAULT_CARD_ALPHA
     private var lang: LineLang? = null
     private var hidden = false
     private var following = true
     private var readJob: Job? = null
+    /** A second read owed after one that could not be sure of its frame. */
+    private var rereadJob: Job? = null
     private var tickJob: Job? = null
     private var recheckJob: Job? = null
+
+    init {
+        host.scope.launch {
+            host.container.settingsRepository.settings.collect { settings ->
+                ttsSpeed = settings.ttsSpeed
+                speaker?.speed = ttsSpeed
+                pinyinStyle = settings.pinyinStyle
+                ui?.let { if (it.pinyinStyle != pinyinStyle) ui = it.copy(pinyinStyle = pinyinStyle) }
+            }
+        }
+    }
 
     val isReading: Boolean get() = ui != null
 
@@ -132,6 +168,7 @@ internal class ReadingController(
 
     fun stop() {
         readJob?.cancel()
+        rereadJob?.cancel()
         translator.cancelAll()
         tickJob?.cancel()
         tickJob = null
@@ -141,8 +178,11 @@ internal class ReadingController(
         hold = null
         reread.clear()
         reader.forget()
+        gate.reset()
         partial = false
         removeWindows()
+        speaker?.shutdown()
+        speaker = null
         ui = null
         hidden = false
         LensState.update { it.copy(reading = null) }
@@ -231,7 +271,8 @@ internal class ReadingController(
                 "ocr=${ocrNanos / 1_000_000}ms card=${shownMs?.let { "${it}ms" } ?: "-"}"
     }
 
-    private fun read(fresh: Boolean) {
+    /** [retryDoubtful]: read once more if this one cannot get a frame it is sure of. */
+    private fun read(fresh: Boolean, retryDoubtful: Boolean = true) {
         val cap = capturer()
         if (cap == null) {
             onNeedCapture()
@@ -240,15 +281,19 @@ internal class ReadingController(
         cap.onFrame = ::onFrame
         if (hold == null) hold = cap.acquire()
         readJob?.cancel()
+        rereadJob?.cancel()
         readJob = host.scope.launch {
             val stats = ReadStats()
+            // Where our windows are before they are put away.
+            val before = ownZones() + cardRegion()
             val controlsMoved = prepareCapture()
             val overlaysWereVisible = isReading && !hidden
             setHidden(true)
             // Our own windows are part of what gets captured: wait for a frame without them.
-            if (controlsMoved || overlaysWereVisible) delay(CLEAR_FRAME_MS)
+            val doubtful = (controlsMoved || overlaysWereVisible) && !awaitCleanFrame(cap)
             // Window geometry is read here, on Main; the heavy part below only does pixel work.
-            val regions = ownRegions() + cardRegion()
+            // Without a frame known to be clean, whatever is where they were is not page content.
+            val regions = ownRegions() + cardRegion() + if (doubtful) before else emptyList()
             val contentTop = host.statusBarPx()
             val navBar = host.navigationBarPx()
             val topBand = contentTop + host.px(TOOLBAR_HEIGHT_DP.dp)
@@ -267,7 +312,7 @@ internal class ReadingController(
                     analyse(cap, regions, contentTop, navBar, topBand, stats) { units, knownTexts, probe ->
                         withContext(Dispatchers.Main.immediate) {
                             markPrevious()
-                            val would = !shownEarly && show(units, fresh, complete = false, knownTexts = knownTexts, probe = probe)
+                            val would = !shownEarly && show(units, fresh, complete = false, dy = stats.dy, knownTexts = knownTexts, probe = probe)
                             if (would && !probe) {
                                 shownEarly = true
                                 stats.shown()
@@ -288,6 +333,7 @@ internal class ReadingController(
                 val units = analysis.units
                 if (shownEarly) {
                     append(units)
+                    if (doubtful && retryDoubtful) rereadSoon()
                     return@launch
                 }
                 if (fresh && units.isEmpty()) {
@@ -296,8 +342,9 @@ internal class ReadingController(
                     return@launch
                 }
                 markPrevious()
-                show(units, fresh, complete = true)
+                show(units, fresh, complete = true, dy = stats.dy)
                 stats.shown()
+                if (doubtful && retryDoubtful) rereadSoon()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -312,6 +359,27 @@ internal class ReadingController(
         }
     }
 
+    /** Waits for a frame composed after our windows were put away; false if none came in time. */
+    private suspend fun awaitCleanFrame(cap: ScreenCapturer): Boolean {
+        val started = System.nanoTime()
+        val drawnAt = withTimeoutOrNull(FRAME_LIMIT_NANOS / 1_000_000) { awaitWindowsDrawn(bubble()) }
+        while (true) {
+            when (chooseFrame(drawnAt, cap.frameAtNanos, System.nanoTime(), started)) {
+                FrameChoice.CLEAN -> return true
+                FrameChoice.DOUBTFUL -> return false
+                FrameChoice.WAIT -> delay(FRAME_POLL_MS)
+            }
+        }
+    }
+
+    /** What was left out for being under our windows is looked at once more. */
+    private fun rereadSoon() {
+        rereadJob = host.scope.launch {
+            delay(RECHECK_MS)
+            if (isReading && !paused && following && !reread.pending) read(fresh = false, retryDoubtful = false)
+        }
+    }
+
     /**
      * Puts a freshly read page on screen. With [complete] false these are only the units at the top,
      * shown only when the band can safely start on them (see [firstStripStart], which also takes
@@ -321,6 +389,8 @@ internal class ReadingController(
         units: List<ReadingUnit>,
         fresh: Boolean,
         complete: Boolean,
+        /** Rows the page moved since the last read, when that is known. */
+        dy: Int?,
         knownTexts: List<String> = emptyList(),
         probe: Boolean = false,
     ): Boolean {
@@ -328,8 +398,14 @@ internal class ReadingController(
         val target = settings.targetLang
         val source = settings.sourceLang
         // A fresh pass has an empty history, so it starts on the first unit that is not interface text.
+        // A page that did not scroll (the bubble moved, say) keeps its step.
+        val previous = if (fresh || (dy != null && dy != 0)) null else ui?.session?.active?.firstOrNull()
+        val kept = previous?.let { keptStep(it, units) }
         val index = if (complete) {
-            reanchorIndex(units, history, interfaceUnitIds(units, target, source))
+            kept ?: reanchorIndex(units, history, interfaceUnitIds(units, target, source))
+        } else if (previous != null && (kept != null || dy == 0)) {
+            // Wait for the rest of the screen rather than start somewhere else.
+            kept?.takeIf { units.size - it >= settings.linesPerStep } ?: return false
         } else {
             firstStripStart(units, knownTexts, history, settings.linesPerStep, target, source) ?: return false
         }
@@ -340,11 +416,17 @@ internal class ReadingController(
         lang = shownIn
         requestedAlpha = (readScrimAlpha(settings.overlayOpacity) + 0.05f).coerceAtMost(0.95f)
         partial = !complete
+        detailsOpen = settings.cardDetails
+        pinyinStyle = settings.pinyinStyle
+        ttsSpeed = settings.ttsSpeed
+        if (detailsOpen) ensureSpeaker()
         ui = ReadingUiState(
             session = ReadingSession(units, settings.linesPerStep, index),
             translations = emptyMap(),
             cardAlpha = readableAlpha(),
             textScale = textScale,
+            detailsOpen = detailsOpen,
+            pinyinStyle = pinyinStyle,
         )
         reread.done()
         ensureBand()
@@ -352,6 +434,9 @@ internal class ReadingController(
         setHidden(false)
         publish()
         requestTranslations()
+        // The page moved before there was anything to hide, so that movement was not followed: the
+        // gate would wait for it for ever. Follow it now.
+        if (gate.isMoving) onMoving()
         return true
     }
 
@@ -495,6 +580,29 @@ internal class ReadingController(
         }
     }
 
+    // ---- Word details ----------------------------------------------------------------------
+
+    /** Shows or hides what each word means. Everything shown is already here: nothing is asked for. */
+    private fun toggleDetails() {
+        val state = ui ?: return
+        detailsOpen = !state.detailsOpen
+        ui = state.copy(detailsOpen = detailsOpen)
+        if (detailsOpen) ensureSpeaker()
+        // The gate learns the card's new reach before the card grows into it.
+        placeCard()
+        syncGate()
+        host.scope.launch { host.container.settingsRepository.setCardDetails(detailsOpen) }
+    }
+
+    private fun ensureSpeaker(): Speaker = speaker ?: Speaker(host.service).also {
+        it.speed = ttsSpeed
+        speaker = it
+    }
+
+    private fun speak(word: String, lang: Lang) {
+        if (!ensureSpeaker().speak(word, lang, slow = false)) host.toast(R.string.detail_no_voice)
+    }
+
     // ---- Windows ---------------------------------------------------------------------------
 
     private fun setHidden(value: Boolean) {
@@ -511,7 +619,7 @@ internal class ReadingController(
         host.remove(cardView)
         cardView = null
         cardParams = null
-        cardHeightPx = 0
+        closedCardHeightPx = 0
         cardIsAtTop = false
         syncGate()
     }
@@ -525,7 +633,7 @@ internal class ReadingController(
         val covered = ownZones().toMutableList()
         val highlighted = mutableListOf<SelRect>()
         if (cardView != null && !hidden) {
-            val reach = (height * CARD_MAX_HEIGHT_FRACTION).toInt() + 2 * host.px(Margin)
+            val reach = cardMaxPx + 2 * host.px(Margin)
             covered += if (cardIsAtTop) {
                 SelRect(0, 0, width, host.statusBarPx() + reach)
             } else {
@@ -598,13 +706,16 @@ internal class ReadingController(
         if (cardView != null) return
         val (width, height) = host.displaySize()
         val margin = host.px(Margin)
-        val maxHeightDp = (height * CARD_MAX_HEIGHT_FRACTION / host.service.resources.displayMetrics.density).dp
+        cardMaxPx = (height * CARD_MAX_HEIGHT_FRACTION).toInt()
+        val density = host.service.resources.displayMetrics.density
         val actions = ReadingCardActions(
             onPrevious = { step(forward = false) },
             onNext = { step(forward = true) },
             onClose = { stop() },
             onOpenDetail = onOpenDetail,
             onRetry = ::retry,
+            onToggleDetails = ::toggleDetails,
+            onSpeak = ::speak,
         )
         lateinit var view: View
         view = host.composeView(followAppTheme = false) {
@@ -612,10 +723,11 @@ internal class ReadingController(
                 ReadingCard(
                     state = state,
                     actions = actions,
-                    maxHeight = maxHeightDp,
+                    maxHeight = (cardMaxPx / density).dp,
+                    anchorBottom = !cardIsAtTop,
                     onHeight = { h ->
-                        if (h != cardHeightPx) {
-                            cardHeightPx = h
+                        if (!state.detailsOpen && h != closedCardHeightPx) {
+                            closedCardHeightPx = h
                             // Not inside the layout pass that reported it.
                             view.post { if (cardView === view && placeCard()) syncGate() }
                         }
@@ -639,29 +751,51 @@ internal class ReadingController(
     }
 
     /**
-     * Puts the card at the bottom, or at the top when the highlighted text would be under it.
-     * Returns true when the window moved.
+     * Puts the card at the bottom, or at the top when the highlighted text would be under it, and
+     * sets how tall it may get. Returns true when either changed.
      */
     private fun placeCard(): Boolean {
         val view = cardView ?: return false
         val params = cardParams ?: return false
-        val active = ui?.session?.active.orEmpty()
+        val state = ui ?: return false
+        val active = state.session.active
         val (_, height) = host.displaySize()
         val margin = host.px(Margin)
         val navBar = host.navigationBarPx()
-        val atTop = if (active.isEmpty()) {
-            false
+        val boxes = active.map { it.bounds }
+        val closedMax = (height * CARD_MAX_HEIGHT_FRACTION).toInt()
+        val slot = if (state.detailsOpen) {
+            openCardSlot(
+                gap = host.px(CARD_GAP),
+                // The highlight reaches a little past the text.
+                highlight = highlightOf(boxes, around = host.px(HIGHLIGHT_INFLATE) + host.px(HIGHLIGHT_EDGE)),
+                screenHeight = height,
+                topInset = host.statusBarPx(),
+                bottomInset = navBar,
+                margin = margin,
+                maxHeight = (height * CARD_OPEN_HEIGHT_FRACTION).toInt(),
+                minHeight = host.px(CARD_MIN_OPEN_HEIGHT),
+                fallbackHeight = closedMax,
+            )
         } else {
-            val bounds = SelRect(active.minOf { it.bounds.left }, active.minOf { it.bounds.top }, active.maxOf { it.bounds.right }, active.maxOf { it.bounds.bottom })
-            val reserve = max(cardHeightPx, host.px(CARD_MIN_RESERVE)) + navBar + margin
-            cardAtTop(bounds, height, reserve)
+            val bounds = highlightOf(boxes, around = 0)
+            val reserve = max(closedCardHeightPx, host.px(CARD_MIN_RESERVE)) + navBar + margin
+            CardSlot(bounds != null && cardAtTop(bounds, height, reserve), closedMax)
         }
-        if (atTop == cardIsAtTop) return false
-        cardIsAtTop = atTop
-        params.gravity = (if (atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.START
-        params.y = (if (atTop) host.statusBarPx() else navBar) + margin
-        host.update(view, params)
-        return true
+        // Numbers only: what the card was placed by.
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "card open=${state.detailsOpen} screen=$height nav=$navBar boxes=${boxes.map { "${it.top}-${it.bottom}" }} top=${slot.atTop} max=${slot.maxHeight}")
+        }
+        var changed = slot.maxHeight != cardMaxPx
+        cardMaxPx = slot.maxHeight
+        if (slot.atTop != cardIsAtTop) {
+            cardIsAtTop = slot.atTop
+            params.gravity = (if (slot.atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.START
+            params.y = (if (slot.atTop) host.statusBarPx() else navBar) + margin
+            host.update(view, params)
+            changed = true
+        }
+        return changed
     }
 
     // ---- Translations ----------------------------------------------------------------------
@@ -697,7 +831,8 @@ internal class ReadingController(
         const val TICK_MS = 100L
         const val RECHECK_MS = 500L
         val HIGHLIGHT_EDGE = 2.dp
-        const val CLEAR_FRAME_MS = 200L
+        const val FRAME_POLL_MS = 16L
+        val CARD_GAP = Spacing.x2
         // After re-attaching an idle display the first frame can take a moment.
         const val FRAME_ATTEMPTS = 14
         const val FRAME_RETRY_MS = 100L
@@ -705,6 +840,9 @@ internal class ReadingController(
         const val TOOLBAR_HEIGHT_DP = 56
         const val DEFAULT_CARD_ALPHA = 0.9f
         const val CARD_MAX_HEIGHT_FRACTION = 0.35f
+        /** With the word details open, where there is room beside the highlight. */
+        const val CARD_OPEN_HEIGHT_FRACTION = 0.5f
+        val CARD_MIN_OPEN_HEIGHT = 180.dp
         val Margin = Spacing.x3
 
         /** Card height assumed before it has been measured. */

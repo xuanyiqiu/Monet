@@ -171,7 +171,7 @@ class LineIndex(
     }
 
     companion object {
-        const val MAX_MEMORY_BYTES = 1L * 1024 * 1024
+        const val MAX_MEMORY_BYTES = 3L * 1024 * 1024
         const val FRESH_FOR_MS = 7L * 24 * 60 * 60 * 1000
         const val TOUCH_AFTER_MS = 60L * 60 * 1000
         const val WRITE_DELAY_MS = 500L
@@ -180,6 +180,10 @@ class LineIndex(
         /** Key, map entry, value and string headers, plus two bytes per character. */
         private const val ENTRY_OVERHEAD = 220
 
-        fun sizeOf(value: LineValue): Long = ENTRY_OVERHEAD + value.translation.length * 2L
+        /** The packed details' own object and string headers. */
+        private const val DETAILS_OVERHEAD = 60
+
+        fun sizeOf(value: LineValue): Long = ENTRY_OVERHEAD + value.translation.length * 2L +
+            (value.details?.let { DETAILS_OVERHEAD + it.encoded.length * 2L } ?: 0L)
     }
 }

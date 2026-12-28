@@ -117,7 +117,7 @@ def lines_payload(lines: list[dict], source_lang: str, target_lang: str, context
 # The streamed screen format has its own version: its answers are cached apart from SYSTEM_LINES'.
 STREAM_PROMPT_VERSION = "stream-1"
 
-SYSTEM_STREAM = (
+_SCREEN = (
     _PERSONA
     + """
 
@@ -127,7 +127,12 @@ the source. Fix obvious OCR errors silently. Usernames, numbers and codes stay a
 
 Input: {"source_lang", "target_lang_name", "context", "lines": [[number, text] or [number, text, hint]]}. \
 A hint gives dictionary meanings of expressions found in that line: follow it if it fits the context, \
-ignore it if not, and never output it by itself.
+ignore it if not, and never output it by itself."""
+)
+
+SYSTEM_STREAM = (
+    _SCREEN
+    + """
 
 Output: exactly one line of plain text per input line, in the same order: `number|translation`, with the \
 number copied from the input. No other text, no JSON, no markdown."""
@@ -145,6 +150,59 @@ def stream_payload(lines: list[list], source_lang: str, target_lang: str, contex
         },
         ensure_ascii=False,
     )
+
+
+# Word meanings asked for with the translations, or alone. Cached apart from the translations.
+GLOSS_PROMPT_VERSION = "gloss-2"
+
+_GLOSS_RULES = """one row per entry of "words", in the same order: `number|word=meaning;word=meaning`, with \
+every word of that entry, copied exactly, in its order, none skipped, merged or split. meaning = what the \
+word means in THIS sentence, in the language named by target_lang_name, 1-3 words; for a particle or \
+another function word, a very short role in parentheses."""
+
+SYSTEM_STREAM_GLOSS = (
+    _SCREEN
+    + """
+
+The input also has "words": [[number, [word, ...]], ...], the words of some of those lines.
+
+Output, in plain text:
+1. first exactly one row per entry of "lines", in the same order: `number|translation`;
+2. then a row with only `==`;
+3. then """
+    + _GLOSS_RULES
+    + """
+Numbers are copied from the input. No other text, no JSON, no markdown."""
+)
+
+SYSTEM_GLOSS = (
+    _SCREEN
+    + """
+
+The input also has "words": [[number, [word, ...]], ...], the words of those lines. Do not translate the \
+lines.
+
+Output, in plain text, """
+    + _GLOSS_RULES
+    + """
+Numbers are copied from the input. No other text, no JSON, no markdown."""
+)
+
+
+# Added to either of the two above when some of the lines have expressions to explain.
+SYSTEM_EXPRESSIONS = """
+
+The input also has "expressions": [[number, [expression, ...]], ...]: slang, memes or idioms found in \
+some lines. Right after the row of words of such a line (in its place, if it has none), write one row per \
+expression: `number+|expression|explanation`, with a plus sign after the number, the expression copied \
+exactly, and the explanation in the language named by target_lang_name, 4-14 words: what it means in \
+THIS sentence."""
+
+
+def stream_payload_glosses(payload: str, words: list[list], expressions: list[list]) -> str:
+    """A `stream_payload` with the words and expressions to explain."""
+    extra = {"words": words} | ({"expressions": expressions} if expressions else {})
+    return json.dumps({**json.loads(payload), **extra}, ensure_ascii=False)
 
 
 def lang_name(code: str) -> str:

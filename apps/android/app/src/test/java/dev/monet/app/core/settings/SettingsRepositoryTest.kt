@@ -43,6 +43,7 @@ class SettingsRepositoryTest {
             setAuthToken("dev:me")
             setOnboardingDone(true)
             setCaptureExplained(true)
+            setCardDetails(true)
         }
         first.coroutineContext[Job]!!.cancelAndJoin()
 
@@ -62,6 +63,7 @@ class SettingsRepositoryTest {
         assertEquals("dev:me", s.authToken)
         assertTrue(s.onboardingDone)
         assertTrue(s.captureExplained)
+        assertTrue(s.cardDetails)
     }
 
     @Test

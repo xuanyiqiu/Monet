@@ -2,6 +2,7 @@ package dev.monet.app.feature.lens.capture
 
 import dev.monet.app.feature.lens.capture.FrameGate.Event
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FrameGateTest {
@@ -89,5 +90,23 @@ class FrameGateTest {
         assertEquals(Event.SETTLED, g.onTick(500))
         assertEquals(Event.NONE, g.onFrame(frame(cells / 2), 600))
         assertEquals(Event.MOVING, g.onFrame(frame(), 700))
+    }
+
+    @Test
+    fun `a movement nobody follows latches the gate until it is reset`() {
+        val gate = FrameGate()
+        val cells = FrameGate.COLS * FrameGate.ROWS
+        fun page(luma: Int) = ByteArray(cells) { luma.toByte() }
+        gate.expect(page(0))
+        assertEquals(FrameGate.Event.MOVING, gate.onFrame(page(200), 0))
+        // Nobody ticks it: it reports nothing more, and a new page cannot be expected.
+        gate.expect(page(200))
+        assertEquals(FrameGate.Event.NONE, gate.onFrame(page(0), 10_000))
+        assertTrue(gate.isMoving)
+
+        gate.reset()
+        gate.expect(page(0))
+        assertEquals(FrameGate.Event.NONE, gate.onFrame(page(0), 20_000))
+        assertEquals(FrameGate.Event.MOVING, gate.onFrame(page(200), 20_100))
     }
 }

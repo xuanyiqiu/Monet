@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Monet API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Culturally-aware annotation (translation + phonetics + expression explanations) for zh/es/en,
     and document processing. Source of truth for frontend and backend; see docs/ARCHITECTURE.md ADR-007.
@@ -95,6 +95,11 @@ paths:
         gets exactly one `line` event, already known lines first, so events may come in any order.
         An empty `translation` means it is unavailable right now, as in `annotateLines`. The last
         event is `done`; if the stream ends without it, treat the lines still missing as failed.
+
+        With `glosses: true` each translated line may also get one `glosses` event, after its `line`
+        event and never delaying a translation: the meaning in context of each of its words. A line
+        whose glosses could not be had simply gets none. `done` still comes last. The same event
+        explains the line's expressions in the target language.
 
         `expressions` come from the dictionaries only and are not confirmed in context; use
         `annotate` for the full explanation.
@@ -393,6 +398,10 @@ components:
         source_lang: { $ref: "#/components/schemas/SourceLang" }
         target_lang: { $ref: "#/components/schemas/Lang" }
         context: { $ref: "#/components/schemas/AnnotationContext" }
+        glosses:
+          type: boolean
+          default: false
+          description: Only for `annotate/lines/stream`; also send the `glosses` events.
 
     LineAnnotation:
       type: object
@@ -422,10 +431,32 @@ components:
       type: object
       required: [type]
       properties:
-        type: { type: string, enum: [line, done] }
+        type: { type: string, enum: [line, glosses, done] }
         line:
           description: Set when `type` is `line`.
           $ref: "#/components/schemas/LineAnnotation"
+        glosses:
+          description: Set when `type` is `glosses`.
+          $ref: "#/components/schemas/LineGlosses"
+
+    LineGlosses:
+      type: object
+      required: [id, glosses]
+      properties:
+        id: { type: string }
+        glosses:
+          type: array
+          description: |
+            One entry per token of the line's `tokens`, in the same order: what the word means here,
+            in the target language, or null (punctuation, spaces, unknown).
+          items: { type: string, nullable: true }
+        expressions:
+          type: array
+          description: |
+            One entry per expression of the line's `expressions`, in the same order: a short
+            explanation in the target language of what it means here, or null. It replaces the
+            dictionary's `meaning`, which may be in another language. Empty when there is none.
+          items: { type: string, nullable: true }
 
     DocumentStatus:
       type: string

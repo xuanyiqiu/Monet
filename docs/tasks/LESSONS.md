@@ -44,3 +44,6 @@ One line per task: what the worker got wrong or what slowed it, and the spec gap
 - A-21 · One good live test was not enough: the second showed no gain. → Repeat live model tests before calling a change better.
 - A-23 · Pushing or merging to `main` deploys the live API through a Cloud Build trigger that the repo does not show. → Treat every API merge as a production deploy and ask first.
 - round 4 · CodeRabbit is gone (its free limit blocked PRs); the `code-reviewer` agent plus the planner reviewed instead and caught the same kinds of issue.
+- A-26 · Expression meanings came from the dictionaries, in English or Chinese, and nobody noticed until a Spanish screen was tested. → Test with the user's own target language first.
+- F-38 · Unit tests were green while the card flickered and the Lens read its own menu; filming frames on the emulator showed both. → For overlay windows, ask for a device check before calling it done.
+- F-38 speed check · The test swipe started on the open card instead of the page and showed a false slowdown. → Check what the gesture touches before trusting a comparison.
